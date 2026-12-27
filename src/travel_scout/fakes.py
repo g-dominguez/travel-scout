@@ -11,7 +11,9 @@ from travel_scout.ports import (
     AwardSeat,
     AwardSourceError,
     Email,
+    ModelError,
     Price,
+    SearchPicks,
     SearchRecord,
 )
 from travel_scout.proposal import Proposal
@@ -50,6 +52,7 @@ class FakeAwardSource:
             and seat.destination == search.destination
             and search.first_date <= seat.departs_on <= search.last_date
             and seat.cabin in search.cabins
+            and (not search.programs or seat.program in search.programs)
         ]
 
 
@@ -77,14 +80,20 @@ class FakePositioningPrices:
 
 
 class FakeModel:
-    """Replies with scripted answers in order. Records each prompt."""
+    """Replies with scripted answers in order. Records each prompt.
+
+    Set `failing` to fail every call the way a Bedrock outage would.
+    """
 
     def __init__(self, replies: list[str] | None = None) -> None:
         self._replies = deque(replies or [])
         self.prompts: list[str] = []
+        self.failing = False
 
     def respond(self, prompt: str) -> str:
         self.prompts.append(prompt)
+        if self.failing:
+            raise ModelError("made-up outage")
         if not self._replies:
             raise AssertionError("FakeModel has no reply left for this prompt")
         return self._replies.popleft()
@@ -130,6 +139,7 @@ class InMemoryStorage:
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
+        self._search_picks: dict[str, SearchPicks] = {}
         self._alert_histories: dict[str, AlertHistory] = {}
 
     def add_brief(self, history: BriefHistory) -> str:
@@ -169,6 +179,12 @@ class InMemoryStorage:
 
     def search_records(self) -> list[SearchRecord]:
         return list(self._search_records)
+
+    def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
+        self._search_picks[brief_id] = picks
+
+    def search_picks(self, brief_id: str) -> SearchPicks | None:
+        return self._search_picks.get(brief_id)
 
     def save_alert_history(self, brief_id: str, history: AlertHistory) -> None:
         self._alert_histories[brief_id] = history

@@ -3,7 +3,9 @@ name = "travel-scout"
 version = "0.1.0"
 description = "Finds award flights and the Positioning to reach them, from an approved Brief."
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "boto3>=1.34",
+]
 
 [dependency-groups]
 dev = ["pytest", "pytest-socket"]

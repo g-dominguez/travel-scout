@@ -15,14 +15,17 @@ from travel_scout.ports import (
     Clock,
     Mailer,
     Model,
+    ModelError,
     Outcome,
     PositioningPrices,
+    SearchPicks,
     SearchRecord,
     SpendMeter,
     Storage,
 )
 from travel_scout.proposal import Proposal
 from travel_scout.proposal_builder import build_proposals
+from travel_scout.search_picks import check_picks, prompt_for
 from travel_scout.transfer_partners import TransferPartnerList
 
 NO_TRANSFER_PARTNERS = (
@@ -119,17 +122,7 @@ class Engine:
             share = self.call_share(brief_id)
             if share.used_today >= share.calls_a_day:
                 continue
-            search = AwardSearch(
-                origin=brief.origin,
-                destination=brief.destination,
-                first_date=brief.leave_no_earlier_than,
-                last_date=brief.arrive_by,
-                cabins=frozenset(
-                    cabin
-                    for group in brief.booking_groups
-                    for cabin in group.acceptable_cabins
-                ),
-            )
+            search = self._next_search(brief_id, brief, share.used_today)
             at = self._clock.now()
             try:
                 seats = self._award_source.search(search)
@@ -150,6 +143,69 @@ class Engine:
                 )
             )
             self._storage.save_award_seats(brief_id, seats)
+
+    def pick_searches(self) -> None:
+        """Once a day per running Brief: ask the model for the day's searches
+        and keep the picks code accepts."""
+        today = self._today()
+        for brief_id, brief in self._running_briefs():
+            if self.todays_searches(brief_id) is not None:
+                continue
+            share = self.call_share(brief_id)
+            calls_left = max(share.calls_a_day - share.used_today, 0)
+            programs = self._reachable_programs(brief)
+            prompt = prompt_for(
+                brief,
+                day=today,
+                calls_left=calls_left,
+                programs=programs,
+                records=self.search_record(brief_id),
+            )
+            try:
+                reply = self._model.respond(prompt)
+            except ModelError:
+                # Nothing is kept, so the next run today asks again. Until
+                # then the runner searches the Brief's own route.
+                continue
+            picks = check_picks(
+                reply, brief, day=today, calls_left=calls_left, programs=programs
+            )
+            self._storage.save_search_picks(brief_id, picks)
+
+    def _reachable_programs(self, brief: Brief) -> frozenset[str]:
+        """The Loyalty Programs any of the Brief's Booking Groups can reach."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return frozenset()
+        cards = frozenset(
+            card for group in brief.booking_groups for card in group.card_programs
+        )
+        return partners.programs_for(cards)
+
+    def todays_searches(self, brief_id: str) -> SearchPicks | None:
+        """The searches picked for the Brief today, or None if none were."""
+        picks = self._storage.search_picks(brief_id)
+        if picks is None or picks.day != self._today():
+            return None
+        return picks
+
+    def _next_search(self, brief_id: str, brief: Brief, used_today: int) -> AwardSearch:
+        """The next of today's picked searches, in turn. Without picks for
+        today, the Brief's own route over its dates."""
+        picks = self.todays_searches(brief_id)
+        if picks is not None and picks.searches:
+            return picks.searches[used_today % len(picks.searches)]
+        return AwardSearch(
+            origin=brief.origin,
+            destination=brief.destination,
+            first_date=brief.leave_no_earlier_than,
+            last_date=brief.arrive_by,
+            cabins=frozenset(
+                cabin
+                for group in brief.booking_groups
+                for cabin in group.acceptable_cabins
+            ),
+        )
 
     def keep_transfer_partners(self, partners: TransferPartnerList) -> None:
         """The Planner's Transfer Partner list, replacing any kept before."""
