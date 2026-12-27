@@ -411,3 +411,22 @@ def test_one_storage_sees_searches_another_recorded_after_its_first_read(client)
 
     assert reader.search_records() == [first, second]
     assert reader.search_records() == [first, second]
+
+
+def test_a_search_recorded_late_with_an_earlier_time_still_comes_back_in_order(
+    client,
+):
+    # Build Proposals takes the time before its award call and records the
+    # search after it returns, while the search job may have recorded since.
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    started_first = SearchRecord("b1", made_up_search(), noon, Outcome.NO_SEATS)
+    recorded_first = SearchRecord(
+        "b2", made_up_search(), noon + timedelta(seconds=10), Outcome.SEATS, 1
+    )
+    reader = storage(client)
+    reader.record_search(recorded_first)
+    assert reader.search_records() == [recorded_first]
+
+    storage(client).record_search(started_first)
+
+    assert reader.search_records() == [started_first, recorded_first]

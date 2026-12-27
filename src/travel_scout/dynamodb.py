@@ -41,6 +41,10 @@ _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
 _POSITIONING_PRICES = "POSITIONING_PRICE"
 TTL_ATTRIBUTE = "expires_at"
 
+RECORDS_LAND_WITHIN = timedelta(minutes=15)
+"""Longest a search can take between its recorded time and being saved. Far
+above any award source call's timeout."""
+
 POSITIONING_PRICES_KEPT = timedelta(days=8)
 """Longer than any saved price is reused (train estimates, 7 days)."""
 
@@ -69,10 +73,9 @@ class DynamoDbStorage:
     def __init__(self, *, table_name: str | None = None, client=None) -> None:
         self._table = table_name or os.environ[TABLE_VARIABLE]
         self._client = client
-        # The search record only grows, in sort-key order, so after the first
-        # read only newer records are read. Keeps a warm Lambda's reads small.
-        self._records: list[SearchRecord] = []
-        self._last_record_key: str | None = None
+        # The search record only grows, so after the first read only recent
+        # records are read again. Keeps a warm Lambda's reads small.
+        self._records: dict[str, SearchRecord] = {}
 
     # --- Briefs -------------------------------------------------------------
 
@@ -162,17 +165,16 @@ class DynamoDbStorage:
         self._put(_SEARCH_RECORDS, f"{at}#{uuid.uuid4().hex[:8]}", record)
 
     def search_records(self) -> list[SearchRecord]:
-        if self._last_record_key is None:
-            items = self._query(_SEARCH_RECORDS)
-        else:
-            items = self._query(
-                _SEARCH_RECORDS,
-                after=self._last_record_key,
-            )
-        for item in items:
-            self._records.append(_unpack(SearchRecord, item))
-            self._last_record_key = item[SORT_KEY]["S"]
-        return list(self._records)
+        after = None
+        if self._records:
+            # A job takes the time before its call and records the search
+            # after it returns, so a record can land behind newer ones. Read
+            # back far enough to catch those.
+            latest = datetime.fromisoformat(max(self._records).split("#")[0])
+            after = (latest - RECORDS_LAND_WITHIN).isoformat(timespec="microseconds")
+        for item in self._query(_SEARCH_RECORDS, after=after):
+            self._records[item[SORT_KEY]["S"]] = _unpack(SearchRecord, item)
+        return [self._records[key] for key in sorted(self._records)]
 
     # --- The Planner's Transfer Partner list ---------------------------------
 
