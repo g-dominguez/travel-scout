@@ -13,6 +13,7 @@ the Lambdas get the secret names and read the values at run time.
 """
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from aws_cdk import Annotations, CfnOutput, Duration, RemovalPolicy, Stack
@@ -26,7 +27,10 @@ from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk import aws_ses as ses
 from constructs import Construct
 
+from spend_cap import SpendCap
+from travel_scout.aws_spend import DEFAULT_BUDGET_NAME
 from travel_scout.bedrock import DEFAULT_MODEL_ID, MODEL_ID_VARIABLE
+from travel_scout.engine import MONTHLY_SPEND_CAP_USD
 from travel_scout.dynamodb import PARTITION_KEY, SORT_KEY, TABLE_VARIABLE, TTL_ATTRIBUTE
 from travel_scout.hosted import (
     APP_URL_VARIABLE,
@@ -35,6 +39,7 @@ from travel_scout.hosted import (
     SEATS_AERO_SECRET_VARIABLE,
     SENDER_EMAIL_VARIABLE,
 )
+from travel_scout.spend import FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER
 
 SOURCE = Path(__file__).resolve().parent.parent / "src"
 
@@ -58,6 +63,10 @@ class Settings:
     # False when the sender was verified in SES outside this stack.
     manage_sender_identity: bool = True
     send_alerts_every_minutes: int = 10
+    # Spend cap (issue #12). Dollar amounts are strings, read as decimals.
+    monthly_spend_cap_usd: str = str(MONTHLY_SPEND_CAP_USD)
+    firecrawl_usd_per_credit: str = str(FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER)
+    budget_name: str = DEFAULT_BUDGET_NAME
 
     @classmethod
     def from_context(cls, node) -> "Settings":
@@ -83,6 +92,11 @@ class Settings:
             send_alerts_every_minutes=get(
                 "sendAlertsEveryMinutes", d.send_alerts_every_minutes
             ),
+            monthly_spend_cap_usd=get("monthlySpendCapUsd", d.monthly_spend_cap_usd),
+            firecrawl_usd_per_credit=get(
+                "firecrawlUsdPerCredit", d.firecrawl_usd_per_credit
+            ),
+            budget_name=get("budgetName", d.budget_name),
         )
 
 
@@ -220,6 +234,21 @@ class TravelScoutStack(Stack):
 
         self.send_alerts = self._add_email(settings, job)
 
+        # --- Spend cap (issue #12) -------------------------------------------
+        self.spend_cap = SpendCap(
+            self,
+            "SpendCap",
+            budget_name=settings.budget_name,
+            cap_usd=_usd(settings.monthly_spend_cap_usd, "monthlySpendCapUsd"),
+            firecrawl_usd_per_credit=_usd(
+                settings.firecrawl_usd_per_credit, "firecrawlUsdPerCredit"
+            ),
+            alarm_email=settings.planner_email,
+            table=self.table,
+            metered=[self.pick_searches, self.build_proposals],
+            firecrawl_users=[self.build_proposals],
+        )
+
         CfnOutput(self, "TableName", value=self.table.table_name)
         for name, function in (
             ("PickSearchesFunction", self.pick_searches),
@@ -327,6 +356,17 @@ class TravelScoutStack(Stack):
                 conditions={"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
             )
         )
+
+
+def _usd(value: str, setting: str) -> str:
+    """A dollar amount from the settings, checked at synth time."""
+    try:
+        amount = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"{setting} must be a dollar amount, not {value!r}.") from None
+    if not amount.is_finite() or amount < 0:
+        raise ValueError(f"{setting} must be a dollar amount, not {value!r}.")
+    return value
 
 
 def _flag(value, default: bool) -> bool:

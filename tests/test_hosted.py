@@ -119,6 +119,16 @@ def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeyp
     monkeypatch.setenv("TRAVEL_SCOUT_TABLE", "travel-scout-test")
     monkeypatch.setenv("SEATS_AERO_SECRET_NAME", "travel-scout/seats-aero-api-key")
     monkeypatch.setenv("FIRECRAWL_SECRET_NAME", "travel-scout/firecrawl-api-key")
+    monkeypatch.setenv("TRAVEL_SCOUT_BUDGET_NAME", "travel-scout-monthly-cap")
+    boto3.client("budgets", region_name="us-east-1").create_budget(
+        AccountId="123456789012",
+        Budget={
+            "BudgetName": "travel-scout-monthly-cap",
+            "BudgetLimit": {"Amount": "25", "Unit": "USD"},
+            "TimeUnit": "MONTHLY",
+            "BudgetType": "COST",
+        },
+    )
     monkeypatch.setattr(handlers, "_engine", None)
 
     assert handlers.pick_searches({}, None) == {
@@ -184,3 +194,14 @@ def test_the_alerts_job_fails_loudly_when_ses_refuses(aws, monkeypatch):
 
     with pytest.raises(MailerError, match="MessageRejected"):
         handlers.send_alerts({"test_email": True}, None)
+
+
+def test_without_a_readable_budget_the_jobs_that_cost_money_pause_and_say_why(
+    aws, monkeypatch
+):
+    hosted_env(monkeypatch, TRAVEL_SCOUT_BUDGET_NAME="travel-scout-no-such-budget")
+
+    [warning] = handlers.pick_searches({}, None)["warnings"]
+
+    assert "travel-scout-no-such-budget" in warning
+    assert "paused" in warning

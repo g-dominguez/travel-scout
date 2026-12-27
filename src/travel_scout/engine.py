@@ -5,6 +5,7 @@ It holds no state of its own between calls; everything lives in Storage.
 
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone
+from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.brief import Brief, BriefHistory, EndReason
@@ -24,6 +25,7 @@ from travel_scout.ports import (
     SearchPicks,
     SearchRecord,
     SpendMeter,
+    SpendMeterError,
     Storage,
 )
 from travel_scout.positioning import (
@@ -49,6 +51,10 @@ NO_TRANSFER_PARTNERS = (
 DAILY_CALLS = 600
 """seats.aero calls a day for all Briefs together. The day resets at midnight UTC."""
 
+MONTHLY_SPEND_CAP_USD = Decimal(25)
+"""Bedrock, AWS and Firecrawl together, per calendar month. At the cap the
+Engine stops search picks and Proposal building; searches keep running."""
+
 
 @dataclass(frozen=True)
 class CallShare:
@@ -71,9 +77,11 @@ class Engine:
         spend_meter: SpendMeter,
         planner_email: str,
         app_url: str,
+        spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
-        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`."""
+        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
+        `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`)."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -83,6 +91,7 @@ class Engine:
         self._spend_meter = spend_meter
         self._planner_email = planner_email
         self._app_url = app_url.rstrip("/")
+        self._spend_cap_usd = spend_cap_usd
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -166,7 +175,10 @@ class Engine:
 
     def pick_searches(self) -> None:
         """Once a day per running Brief: ask the model for the day's searches
-        and keep the picks code accepts."""
+        and keep the picks code accepts. Skipped at the spend cap; without
+        picks the runner searches each Brief's own route."""
+        if self.spend_cap_reached():
+            return
         today = self._today()
         for brief_id, brief in self._running_briefs():
             if self.todays_searches(brief_id) is not None:
@@ -191,6 +203,32 @@ class Engine:
                 reply, brief, day=today, calls_left=calls_left, programs=programs
             )
             self._storage.save_search_picks(brief_id, picks)
+
+    def spend_cap_reached(self) -> bool:
+        """Whether this month's spend has reached the cap. A spend that can't
+        be read counts as reached, so nothing that costs money runs blind."""
+        try:
+            return self._spend_meter.spent_this_month_usd() >= self._spend_cap_usd
+        except SpendMeterError:
+            return True
+
+    def spend_warning(self) -> str | None:
+        """What the Planner should know about the spend cap, if anything."""
+        try:
+            spent = self._spend_meter.spent_this_month_usd()
+        except SpendMeterError as e:
+            return (
+                f"This month's spend couldn't be read ({e}), so search picks "
+                "and Proposal building are paused until it can be. Award "
+                "searches keep running."
+            )
+        if spent < self._spend_cap_usd:
+            return None
+        return (
+            f"This month's spend has reached the ${self._spend_cap_usd:,.2f} cap, "
+            "so search picks and Proposal building are paused until next "
+            "month. Award searches keep running."
+        )
 
     def _reachable_programs(self, brief: Brief) -> frozenset[str]:
         """The Loyalty Programs any of the Brief's Booking Groups can reach."""
@@ -232,7 +270,8 @@ class Engine:
         self._storage.save_transfer_partners(partners)
 
     def warnings(self) -> list[str]:
-        """What the Planner should fix, such as a stale Transfer Partner list."""
+        """What the Planner should fix, such as a stale Transfer Partner list.
+        The spend cap has its own `spend_warning`."""
         partners = self._storage.transfer_partners()
         if partners is None:
             return [NO_TRANSFER_PARTNERS]
@@ -241,7 +280,10 @@ class Engine:
 
     def build_proposals(self) -> None:
         """Rebuild each running Brief's ranked Proposals from its current seats.
-        Without a Transfer Partner list no seat is bookable, so none are built."""
+        Without a Transfer Partner list no seat is bookable, so none are built.
+        Skipped at the spend cap: the last Proposals built stay as they are."""
+        if self.spend_cap_reached():
+            return
         partners = self._storage.transfer_partners()
         if partners is None:
             return

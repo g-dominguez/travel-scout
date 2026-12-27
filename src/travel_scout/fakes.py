@@ -18,6 +18,7 @@ from travel_scout.ports import (
     Price,
     SearchPicks,
     SearchRecord,
+    SpendMeterError,
 )
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
@@ -139,11 +140,30 @@ class FakeClock:
 
 
 class FakeSpendMeter:
+    """Reports `spent_usd`. Set `failing` to fail the way an unreadable
+    budget would."""
+
     def __init__(self, spent_usd: Decimal = Decimal(0)) -> None:
         self.spent_usd = spent_usd
+        self.failing = False
 
     def spent_this_month_usd(self) -> Decimal:
+        if self.failing:
+            raise SpendMeterError("made-up outage")
         return self.spent_usd
+
+
+class InMemoryFirecrawlCredits:
+    """Firecrawl credits kept per month in a dictionary."""
+
+    def __init__(self) -> None:
+        self._by_month: dict[str, int] = {}
+
+    def add(self, month: str, credits: int) -> None:
+        self._by_month[month] = self._by_month.get(month, 0) + credits
+
+    def used(self, month: str) -> int:
+        return self._by_month.get(month, 0)
 
 
 class InMemoryStorage:
