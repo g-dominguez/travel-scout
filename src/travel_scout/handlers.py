@@ -4,6 +4,8 @@ and returns a short summary for the logs. No secret is ever in a summary.
 - `pick_searches`: once a day, the model picks each running Brief's searches
 - `run_searches`: through the day, searches within the call budget
 - `build_proposals`: rebuilds each running Brief's Proposals
+- `send_alerts`: emails instant alerts and weekly summaries; invoked with
+  `{"test_email": true}` it sends one test email to the Planner instead
 """
 
 import logging
@@ -60,6 +62,17 @@ def build_proposals(event, context) -> dict:
         for brief_id in e.running_brief_ids()
     }
     return _done("build_proposals", summary, warnings=e.warnings())
+
+
+def send_alerts(event, context) -> dict:
+    e = engine()
+    if isinstance(event, dict) and event.get("test_email") is True:
+        e.send_test_email()
+        result = _done("send_alerts", {})
+        result["test_email"] = "sent to the Planner"
+        return result
+    summary = {brief_id: {"emails": n} for brief_id, n in e.send_alerts().items()}
+    return _done("send_alerts", summary)
 
 
 def _done(job: str, summary: dict, warnings: list[str] = ()) -> dict:

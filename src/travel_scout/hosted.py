@@ -6,7 +6,9 @@ Lambda's environment. The CDK stack (`infra/`) sets every variable below.
 - FIRECRAWL_SECRET_NAME: the same for the Firecrawl key
 - TRAVEL_SCOUT_MODEL_ID: the Bedrock model (see `travel_scout.bedrock`)
 - TRAVEL_SCOUT_PLANNER_EMAIL, TRAVEL_SCOUT_APP_URL: where alerts go and the
-  chat's base URL (alerts aren't sent from AWS yet)
+  chat's base URL
+- TRAVEL_SCOUT_SENDER_EMAIL: the SES-verified From address (set only on the
+  alerts job; other jobs never send)
 
 Secret values are read at run time, kept in memory only, and never logged.
 """
@@ -20,13 +22,14 @@ from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import Engine
 from travel_scout.firecrawl import FirecrawlPositioningPrices
-from travel_scout.ports import Email
 from travel_scout.seats_aero import SeatsAeroAwardSource
+from travel_scout.ses import SesMailer
 
 SEATS_AERO_SECRET_VARIABLE = "SEATS_AERO_SECRET_NAME"
 FIRECRAWL_SECRET_VARIABLE = "FIRECRAWL_SECRET_NAME"
 PLANNER_EMAIL_VARIABLE = "TRAVEL_SCOUT_PLANNER_EMAIL"
 APP_URL_VARIABLE = "TRAVEL_SCOUT_APP_URL"
+SENDER_EMAIL_VARIABLE = "TRAVEL_SCOUT_SENDER_EMAIL"
 
 SECRET_KEPT_FOR_SECONDS = 300
 """How long a warm Lambda reuses a secret before reading it again, so a
@@ -88,14 +91,6 @@ class SystemClock:
         return datetime.now(UTC)
 
 
-class NoMailerYet:
-    """Stands in until email is wired up (issue #13). Refuses to send, so no
-    alert history is saved as if one went out."""
-
-    def send(self, email: Email) -> None:
-        raise RuntimeError("Email isn't set up in AWS yet (issue #13).")
-
-
 class NoSpendMeterYet:
     """Stands in until the spend cap exists (issue #12)."""
 
@@ -114,7 +109,9 @@ def hosted_engine(environ=os.environ) -> Engine:
             api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]), model=model
         ),
         model=model,
-        mailer=NoMailerYet(),
+        # With no sender configured, a send raises, so no alert history is
+        # saved as if an email went out.
+        mailer=SesMailer(sender=environ.get(SENDER_EMAIL_VARIABLE, "")),
         clock=SystemClock(),
         storage=DynamoDbStorage(table_name=environ[TABLE_VARIABLE]),
         spend_meter=NoSpendMeterYet(),
