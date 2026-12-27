@@ -15,7 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from travel_scout.ports import ModelError
 
-DEFAULT_MODEL_ID = "us.anthropic.claude-sonnet-5-5"
+DEFAULT_MODEL_ID = "us.anthropic.claude-sonnet-4-6"
 MODEL_ID_VARIABLE = "TRAVEL_SCOUT_MODEL_ID"
 
 MAX_TOKENS = 16_000

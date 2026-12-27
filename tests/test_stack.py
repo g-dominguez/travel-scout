@@ -11,7 +11,7 @@ from stack import Settings, TravelScoutStack
 
 ACCOUNT, REGION = "111111111111", "us-east-1"
 # The partition is a token in the template, so match from ":bedrock" on.
-PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-sonnet-5-5"
+PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-sonnet-4-6"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -95,7 +95,7 @@ def test_each_job_runs_one_at_a_time_with_secret_names_not_values(template, hand
                     {
                         "SEATS_AERO_SECRET_NAME": "travel-scout/seats-aero-api-key",
                         "FIRECRAWL_SECRET_NAME": "travel-scout/firecrawl-api-key",
-                        "TRAVEL_SCOUT_MODEL_ID": "us.anthropic.claude-sonnet-5-5",
+                        "TRAVEL_SCOUT_MODEL_ID": "us.anthropic.claude-sonnet-4-6",
                         "TRAVEL_SCOUT_TABLE": Match.any_value(),
                     }
                 )
@@ -166,7 +166,7 @@ def test_only_the_model_jobs_can_invoke_the_configured_model(template):
         resources = [json.dumps(s["Resource"]) for s in bedrock]
         assert any(PROFILE in r for r in resources)
         [through_profile] = [s for s in bedrock if "foundation-model" in json.dumps(s["Resource"])]
-        assert "foundation-model/anthropic.claude-sonnet-5-5" in json.dumps(
+        assert "foundation-model/anthropic.claude-sonnet-4-6" in json.dumps(
             through_profile["Resource"]
         )
         assert json.dumps(through_profile["Condition"]).count(PROFILE) == 1

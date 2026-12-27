@@ -16,7 +16,7 @@ The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served b
 ## Prerequisites
 
 1. **AWS credentials** for the target account in your shell (`aws login`, or SSO). Check with `aws sts get-caller-identity`.
-2. **A US Region.** The default model is the `us.anthropic.claude-sonnet-5-5` inference profile, which is called from a US Region such as `us-east-1`, `us-east-2` or `us-west-2`. Set `AWS_REGION` (or `CDK_DEFAULT_REGION`) to it.
+2. **A US Region.** The default model is the `us.anthropic.claude-sonnet-4-6` inference profile (the newest Claude model this account can call; Claude 5 models returned "not available for this account" on 2026-12-27), which is called from a US Region such as `us-east-1`, `us-east-2` or `us-west-2`. Set `AWS_REGION` (or `CDK_DEFAULT_REGION`) to it.
 3. **Bedrock model access.** The account must be able to call the model. If Anthropic models haven't been used in the account before, submit Anthropic's use case form in the Bedrock console first.
 4. **Lambda concurrency.** The stack reserves 3 concurrent executions (4 with the Alerts job), and Lambda keeps at least 10 unreserved. Check that `aws lambda get-account-settings` shows `ConcurrentExecutions` of at least 14. New accounts sometimes have 10; request an increase in Service Quotas if so.
 5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2` and the chat page). No global CDK install is needed.

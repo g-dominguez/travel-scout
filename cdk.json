@@ -6,7 +6,7 @@
   "context": {
     "seatsAeroSecretName": "travel-scout/seats-aero-api-key",
     "firecrawlSecretName": "travel-scout/firecrawl-api-key",
-    "modelId": "us.anthropic.claude-sonnet-5-5",
+    "modelId": "us.anthropic.claude-sonnet-4-6",
     "plannerEmail": "",
     "appUrl": "",
     "searchEveryMinutes": 2,
