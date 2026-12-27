@@ -118,7 +118,12 @@ def test_every_job_reaches_the_table_only_through_the_adapters_calls(template):
         table_actions = {
             a for a in actions(role_statements(template, job)) if a.startswith("dynamodb:")
         }
-        assert table_actions == {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"}
+        assert table_actions == {
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:Query",
+        }
 
 
 def test_each_job_reads_only_the_secrets_it_needs(template):

@@ -35,6 +35,7 @@ from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
     Fare,
+    FoundSeats,
     Outcome,
     Price,
     SearchPicks,
@@ -112,16 +113,44 @@ def made_up_seat(**changes) -> AwardSeat:
     return AwardSeat(**(values | changes))
 
 
-def test_award_seats_come_back_as_saved_and_a_save_replaces_them(client):
-    storage(client).save_award_seats("b1", [made_up_seat(), made_up_seat(stops=0)])
-    storage(client).save_award_seats(
-        "b1", [made_up_seat(taxes_per_seat=None, seats_left=None, last_seen=None)]
+def test_found_seats_come_back_per_search_and_a_save_replaces_only_that_search(
+    client,
+):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    nice, paris = made_up_search(), made_up_search(origin="CDG")
+    storage(client).save_found_seats(
+        "b1", FoundSeats(nice, noon, (made_up_seat(), made_up_seat(stops=0)))
     )
+    storage(client).save_found_seats(
+        "b1", FoundSeats(paris, noon, (made_up_seat(origin="CDG"),))
+    )
+    replaced = FoundSeats(
+        nice,
+        noon + timedelta(hours=1),
+        (made_up_seat(taxes_per_seat=None, seats_left=None, last_seen=None),),
+    )
+    storage(client).save_found_seats("b1", replaced)
 
-    assert storage(client).award_seats("b1") == [
-        made_up_seat(taxes_per_seat=None, seats_left=None, last_seen=None)
+    found = storage(client).found_seats("b1")
+    assert sorted(found, key=lambda f: f.search.origin) == [
+        FoundSeats(paris, noon, (made_up_seat(origin="CDG"),)),
+        replaced,
     ]
-    assert storage(client).award_seats("b2") == []
+    assert storage(client).found_seats("b2") == []
+
+
+def test_dropping_one_searchs_seats_keeps_the_others(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    nice, paris = made_up_search(), made_up_search(origin="CDG")
+    storage(client).save_found_seats("b1", FoundSeats(nice, noon, (made_up_seat(),)))
+    storage(client).save_found_seats("b1", FoundSeats(paris, noon, (made_up_seat(),)))
+
+    storage(client).drop_found_seats("b1", nice)
+    storage(client).drop_found_seats("b1", made_up_search(origin="MXP"))  # never saved
+
+    assert storage(client).found_seats("b1") == [
+        FoundSeats(paris, noon, (made_up_seat(),))
+    ]
 
 
 def made_up_proposal() -> Proposal:

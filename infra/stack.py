@@ -288,7 +288,12 @@ class TravelScoutStack(Stack):
         """Only the calls the DynamoDB adapter makes."""
         function.add_to_role_policy(
             iam.PolicyStatement(
-                actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
+                actions=[
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:DeleteItem",
+                    "dynamodb:Query",
+                ],
                 resources=[self.table.table_arn],
             )
         )
