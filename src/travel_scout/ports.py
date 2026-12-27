@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from travel_scout.brief import BriefHistory, Cabin
+from travel_scout.money import Money
 from travel_scout.proposal import Proposal
 
 
@@ -19,17 +20,19 @@ from travel_scout.proposal import Proposal
 
 @dataclass(frozen=True)
 class AwardSearch:
-    """One award search: a route over a range of departure dates."""
+    """One award search: a route over a range of departure dates, in any of
+    the given cabins."""
 
     origin: str
     destination: str
     first_date: date
     last_date: date
+    cabins: frozenset[Cabin]
 
 
 @dataclass(frozen=True)
 class AwardSeat:
-    """Award availability for one route, date, cabin and Loyalty Program."""
+    """Award availability on one flight, in one cabin, through one Loyalty Program."""
 
     program: str
     origin: str
@@ -37,13 +40,26 @@ class AwardSeat:
     departs_on: date
     cabin: Cabin
     points_per_seat: int
-    taxes_per_seat_usd: Decimal
+    taxes_per_seat: Money | None  # None when the source doesn't say
     seats_left: int | None  # None when the source doesn't say
+    departs_at: str | None = None  # local time at the origin, e.g. "2027-03-03T11:05:00"
+    airlines: str = ""
+    flight_numbers: str | None = None
+    stops: int = 0
+    connections: tuple[str, ...] = ()  # airports where the flight stops, in order
+    mixed_cabin_pct: int | None = None  # share of the distance flown below `cabin`
+    last_seen: datetime | None = None  # when the source last saw these seats, UTC
+    booking_link: str | None = None
+
+
+class AwardSourceError(Exception):
+    """The award source couldn't answer. Never means "no seats"."""
 
 
 class AwardSource(Protocol):
     def search(self, search: AwardSearch) -> list[AwardSeat]:
-        """Award seats matching the search. Raises if the call failed."""
+        """Award seats matching the search; an empty list means none were found.
+        Raises AwardSourceError if the call failed."""
         ...
 
 

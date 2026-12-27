@@ -55,6 +55,11 @@ class Engine:
                     destination=brief.destination,
                     first_date=brief.leave_no_earlier_than,
                     last_date=brief.arrive_by,
+                    cabins=frozenset(
+                        cabin
+                        for group in brief.booking_groups
+                        for cabin in group.acceptable_cabins
+                    ),
                 )
             )
             self._storage.save_award_seats(brief_id, seats)
@@ -73,7 +78,7 @@ class Engine:
                             cabin=seat.cabin,
                             program=seat.program,
                             points_per_seat=seat.points_per_seat,
-                            taxes_per_seat_usd=seat.taxes_per_seat_usd,
+                            taxes_per_seat=seat.taxes_per_seat,
                         ),
                     ),
                 )

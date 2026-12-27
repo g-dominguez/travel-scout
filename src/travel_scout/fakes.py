@@ -24,6 +24,7 @@ class FakeAwardSource:
             if seat.origin == search.origin
             and seat.destination == search.destination
             and search.first_date <= seat.departs_on <= search.last_date
+            and seat.cabin in search.cabins
         ]
 
 
