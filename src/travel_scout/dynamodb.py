@@ -4,8 +4,10 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
 `data`, zlib-compressed JSON from `travel_scout.codec`:
 
 - `BRIEF` / brief ID: the Brief's history (every version, approval, end)
-- `BRIEF#{id}` / `SEATS`, `PROPOSALS`, `SEARCH_PICKS`, `ALERT_HISTORY`: the
-  Brief's latest of each, replaced on save
+- `BRIEF#{id}` / `PROPOSALS`, `SEARCH_PICKS`, `ALERT_HISTORY`: the Brief's
+  latest of each, replaced on save
+- `BRIEF#{id}` / `SEATS#{the search as JSON}`: the seats one search last
+  found for the Brief, replaced when that search runs again
 - `TRANSFER_PARTNERS` / `LIST`: the Planner's Transfer Partner list
 - `BRIEF#{id}` / `BUILD_INPUTS`: what its Proposals were last built from
 - `POSITIONING_PRICE` / the lookup's key as JSON: a saved Positioning price
@@ -27,7 +29,15 @@ from datetime import UTC, date, datetime, timedelta
 from travel_scout.alerts import AlertHistory
 from travel_scout.brief import Brief, BriefHistory
 from travel_scout.codec import decode, encode
-from travel_scout.ports import AwardSeat, Fare, Price, SearchPicks, SearchRecord
+from travel_scout.ports import (
+    AwardSearch,
+    AwardSeat,
+    Fare,
+    FoundSeats,
+    Price,
+    SearchPicks,
+    SearchRecord,
+)
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
 
@@ -40,6 +50,7 @@ _SEARCH_RECORDS = "SEARCH_RECORD"
 _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
 _POSITIONING_PRICES = "POSITIONING_PRICE"
 TTL_ATTRIBUTE = "expires_at"
+_SEATS = "SEATS#"
 
 RECORDS_LAND_WITHIN = timedelta(minutes=15)
 """Longest a search can take between its recorded time and being saved. Far
@@ -102,11 +113,23 @@ class DynamoDbStorage:
 
     # --- What each Brief has found -------------------------------------------
 
-    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
-        self._put(_of(brief_id), "SEATS", list(seats))
+    def save_found_seats(self, brief_id: str, found: FoundSeats) -> None:
+        self._put(_of(brief_id), _seats_key(found.search), found)
 
-    def award_seats(self, brief_id: str) -> list[AwardSeat]:
-        return list(self._get(_of(brief_id), "SEATS", tuple[AwardSeat, ...]) or [])
+    def drop_found_seats(self, brief_id: str, search: AwardSearch) -> None:
+        self._dynamodb().delete_item(
+            TableName=self._table,
+            Key={
+                PARTITION_KEY: {"S": _of(brief_id)},
+                SORT_KEY: {"S": _seats_key(search)},
+            },
+        )
+
+    def found_seats(self, brief_id: str) -> list[FoundSeats]:
+        return [
+            _unpack(FoundSeats, item)
+            for item in self._query(_of(brief_id), starting=_SEATS)
+        ]
 
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None:
         self._put(_of(brief_id), "PROPOSALS", list(proposals))
@@ -211,14 +234,20 @@ class DynamoDbStorage:
             .get("Item")
         )
 
-    def _query(self, pk: str, after: str | None = None, **extra):
+    def _query(
+        self, pk: str, after: str | None = None, starting: str | None = None, **extra
+    ):
         """Every item in the partition, in sort-key order, page by page. With
-        `after`, only items whose sort key comes after it."""
+        `after`, only items whose sort key comes after it; with `starting`,
+        only those whose sort key starts with it."""
         condition = f"{PARTITION_KEY} = :pk"
         values = {":pk": {"S": pk}}
         if after is not None:
             condition += f" AND {SORT_KEY} > :after"
             values[":after"] = {"S": after}
+        if starting is not None:
+            condition += f" AND begins_with({SORT_KEY}, :starting)"
+            values[":starting"] = {"S": starting}
         paginator = self._dynamodb().get_paginator("query")
         pages = paginator.paginate(
             TableName=self._table,
@@ -241,6 +270,11 @@ class DynamoDbStorage:
 def _of(brief_id: str) -> str:
     """The partition holding what one Brief has found."""
     return f"BRIEF#{brief_id}"
+
+
+def _seats_key(search: AwardSearch) -> str:
+    """The sort key of what one search found: the search itself as JSON."""
+    return _SEATS + json.dumps(encode(search), separators=(",", ":"), sort_keys=True)
 
 
 def _pack(encoded) -> bytes:

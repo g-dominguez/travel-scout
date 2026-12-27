@@ -17,7 +17,7 @@ from travel_scout.fakes import (
     InMemoryStorage,
 )
 from travel_scout.money import Money
-from travel_scout.ports import AwardSeat, Fare, Price
+from travel_scout.ports import AwardSearch, AwardSeat, Fare, FoundSeats, Price
 from travel_scout.proposal import PartKind
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
@@ -95,7 +95,16 @@ class World:
         self.engine.approve(self.brief_id, version=1)
         # The Plan step picks award searches across the Reach; here the seats
         # it would have found are saved as found.
-        self.storage.save_award_seats(self.brief_id, list(seats))
+        self.found(seats)
+
+    def found(self, seats):
+        """Seats as one search over the Brief's dates last found them."""
+        search = AwardSearch(
+            "ANY", "ANY", date(2027, 1, 1), date(2027, 12, 31), frozenset({PE, Y})
+        )
+        self.storage.save_found_seats(
+            self.brief_id, FoundSeats(search, self.clock.now(), tuple(seats))
+        )
 
     def run(self):
         self.engine.build_proposals()
@@ -261,7 +270,7 @@ def test_an_award_positioning_flight_is_not_searched_once_the_calls_are_spent():
     used = world.engine.call_share(world.brief_id).calls_a_day
     for _ in range(used):
         world.engine.run_due_searches()
-    world.storage.save_award_seats(world.brief_id, award())
+    world.found(award())
 
     world.run()
 
@@ -371,7 +380,7 @@ def test_the_prompt_says_which_ends_need_positioning_and_the_days_allowed():
 
 def rebuild_with_new_seats(world, seats):
     """New award results, so Proposals are rebuilt and the model asked again."""
-    world.storage.save_award_seats(world.brief_id, seats)
+    world.found(seats)
     return world.run()
 
 
