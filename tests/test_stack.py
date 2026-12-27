@@ -260,7 +260,12 @@ def test_the_alerts_job_reads_no_secret_and_calls_no_model(emailing):
     statements = role_statements(emailing, "SendAlerts")
     assert not any(a.startswith(("secretsmanager:", "bedrock:")) for a in actions(statements))
     table_actions = {a for a in actions(statements) if a.startswith("dynamodb:")}
-    assert table_actions == {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"}
+    assert table_actions == {
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:Query",
+    }
 
 
 def test_only_the_alerts_job_knows_the_sender(emailing):
