@@ -14,6 +14,7 @@ from travel_scout.ports import (
     SearchRecord,
 )
 from travel_scout.proposal import Proposal
+from travel_scout.transfer_partners import TransferPartnerList
 
 
 class FakeAwardSource:
@@ -123,6 +124,7 @@ class InMemoryStorage:
         self._seats: dict[str, list[AwardSeat]] = {}
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
+        self._transfer_partners: TransferPartnerList | None = None
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -149,6 +151,12 @@ class InMemoryStorage:
 
     def proposals(self, brief_id: str) -> list[Proposal]:
         return list(self._proposals.get(brief_id, []))
+
+    def save_transfer_partners(self, partners: TransferPartnerList) -> None:
+        self._transfer_partners = partners
+
+    def transfer_partners(self) -> TransferPartnerList | None:
+        return self._transfer_partners
 
     def record_search(self, record: SearchRecord) -> None:
         self._search_records.append(record)

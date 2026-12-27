@@ -1,10 +1,10 @@
 """Tests at the Engine seam: called the way the scheduled jobs and chat call it,
 with in-memory fakes for every port. Award seats here are made up."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from travel_scout.brief import Cabin
+from travel_scout.brief import Cabin, CardProgram
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
     FakeAwardSource,
@@ -16,6 +16,7 @@ from travel_scout.fakes import (
     InMemoryStorage,
 )
 from travel_scout.ports import AwardSeat, Money
+from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import europe_brief, solo_brief
 
@@ -29,6 +30,16 @@ def make_engine(award_source: FakeAwardSource) -> Engine:
         clock=FakeClock(datetime(2027, 2, 1, 12, tzinfo=timezone.utc)),
         storage=InMemoryStorage(),
         spend_meter=FakeSpendMeter(),
+    )
+
+
+TODAY = date(2027, 2, 1)
+
+
+def chase_to_aeroplan(last_checked: date = TODAY) -> TransferPartnerList:
+    return TransferPartnerList(
+        partners=(TransferPartner(CardProgram.CHASE, "aeroplan"),),
+        last_checked=last_checked,
     )
 
 
@@ -49,6 +60,7 @@ def made_up_seat(**changes) -> AwardSeat:
 def test_an_approved_brief_is_searched_and_gets_a_proposal():
     engine = make_engine(FakeAwardSource([made_up_seat()]))
     brief_id = engine.draft(solo_brief())
+    engine.keep_transfer_partners(chase_to_aeroplan())
 
     engine.approve(brief_id, version=1)
     engine.run_due_searches()
@@ -85,3 +97,27 @@ def test_a_search_asks_for_every_cabin_some_booking_group_accepts():
 
     [search] = award_source.searches
     assert search.cabins == {Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY}
+
+
+def test_no_proposals_are_built_until_the_planner_keeps_a_transfer_partner_list():
+    engine = make_engine(FakeAwardSource([made_up_seat()]))
+    brief_id = engine.draft(solo_brief())
+    engine.approve(brief_id, version=1)
+    engine.run_due_searches()
+
+    engine.build_proposals()
+
+    assert engine.proposals(brief_id) == []
+    assert engine.warnings() == [
+        "There is no Transfer Partner list yet, so no Proposals can be built."
+    ]
+
+
+def test_the_engine_warns_when_the_transfer_partner_list_is_stale():
+    engine = make_engine(FakeAwardSource([made_up_seat()]))
+    engine.keep_transfer_partners(chase_to_aeroplan(TODAY - timedelta(days=91)))
+
+    assert engine.warnings() == [
+        "The Transfer Partner list was last checked on 2026-11-02, more than "
+        "90 days ago. Recheck the ratios."
+    ]
