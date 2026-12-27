@@ -36,9 +36,8 @@ def build_proposals(
 ) -> BuiltProposals:
     """Award Proposals, before any Positioning is priced."""
     proposals = []
-    for picked in _picks(brief, award_seats, transfer_partners):
-        choices, groups_seats = picked
-        first = groups_seats[0]
+    for choices, picked in _picks(brief, award_seats, transfer_partners):
+        first = picked[0]
         proposal = Proposal(
             origin=first.origin,
             destination=first.destination,
@@ -49,7 +48,7 @@ def build_proposals(
             flight_numbers=first.flight_numbers,
             stops=first.stops,
             connections=first.connections,
-            seats=_seat_counts(brief.booking_groups, groups_seats),
+            seats=_seat_counts(brief.booking_groups, picked),
         )
         proposals.append(_labeled(brief, proposal))
     # Positioning isn't priced yet, so only a Proposal that needs none can
@@ -88,8 +87,8 @@ def award_choices(
     """For each flight every Booking Group can book, what each group books,
     with one of the flight's seats for its details."""
     return [
-        (choices, groups_seats[0])
-        for choices, groups_seats in _picks(brief, award_seats, transfer_partners)
+        (choices, picked[0])
+        for choices, picked in _picks(brief, award_seats, transfer_partners)
     ]
 
 
