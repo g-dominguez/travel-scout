@@ -51,6 +51,7 @@ class AwardSeat:
     taxes_per_seat: Money | None  # None when the source doesn't say
     seats_left: int | None  # None when the source doesn't say
     departs_at: str | None = None  # local time at the origin, e.g. "2027-03-03T11:05:00"
+    arrives_at: str | None = None  # local time at the destination
     airlines: str = ""
     flight_numbers: str | None = None
     stops: int = 0
@@ -79,19 +80,47 @@ class Price:
     usd: Decimal
     source_url: str
     is_estimate: bool = False
+    other_sources: tuple[str, ...] = ()  # more links the price was read from
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return (self.source_url, *self.other_sources)
+
+
+@dataclass(frozen=True)
+class Fare:
+    """A cash fare for one flight, for every Traveler together."""
+
+    price: Price
+    departs_at: str | None  # local time at the origin, e.g. "2027-07-18T19:30:00"
+    arrives_at: str | None  # local time at the destination
+    flight_numbers: str | None = None
+
+
+class PositioningPriceError(Exception):
+    """The price source couldn't answer. Never means "no price found"."""
 
 
 class PositioningPrices(Protocol):
-    def flight_fare(self, origin: str, destination: str, on: date) -> Price | None:
-        """The cash fare for one seat, or None if no fare was found."""
+    """Cash prices for Positioning (ADR 0004). Each method raises
+    PositioningPriceError if the call failed."""
+
+    def flight_fares(
+        self, origin: str, destination: str, on: date, travelers: int
+    ) -> list[Fare]:
+        """Cash fares for every Traveler on one day; empty if none were found."""
         ...
 
-    def stay(self, city: str, check_in: date, nights: int) -> Price | None:
-        """The cash price of one room for the nights, or None if none was found."""
+    def stay(
+        self, airport: str, check_in: date, nights: int, travelers: int
+    ) -> Price | None:
+        """The cash price of rooms for every Traveler near an airport for the
+        nights, or None if none was found."""
         ...
 
     def train_estimate(self, origin: str, destination: str) -> Price | None:
-        """An estimated train fare for one seat, or None if none was found."""
+        """An estimated train fare for one seat between two places, read from
+        web search and marked as an estimate, or None if none was found."""
         ...
 
 
@@ -213,6 +242,22 @@ class Storage(Protocol):
 
     def search_records(self) -> list[SearchRecord]:
         """Every search ever recorded, oldest first."""
+        ...
+
+    def save_build_inputs(self, brief_id: str, inputs: object) -> None:
+        """What a Brief's Proposals were last built from."""
+        ...
+
+    def build_inputs(self, brief_id: str) -> object | None: ...
+
+    def save_positioning_price(
+        self, key: tuple, value: object, saved_at: datetime
+    ) -> None:
+        """Save a Positioning price lookup, found or not, for reuse."""
+        ...
+
+    def positioning_price(self, key: tuple) -> tuple[object, datetime] | None:
+        """A saved lookup and when it was saved, or None if there is none."""
         ...
 
     def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:

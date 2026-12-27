@@ -1,0 +1,13 @@
+{
+  "success": true,
+  "data": {
+    "web": [
+      {"url": "https://example.test/nice-rome-trains", "title": "Nice to Rome by train",
+       "description": "Made-up: tickets from about 80 EUR one way.", "position": 1},
+      {"url": "https://example.test/rail-guide", "title": "Rail guide",
+       "description": "Made-up: Nice to Rome fares vary, typically 70-120 EUR.", "position": 2}
+    ]
+  },
+  "creditsUsed": 2,
+  "id": "made-up-search-id"
+}

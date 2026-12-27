@@ -573,3 +573,31 @@ def test_copy_for_the_group_lists_every_card_that_transfers_and_says_seat_for_on
         "  Transfer from: Chase to aeroplan, 1:1 or Amex to aeroplan, 1:1\n"
         in proposal.copy_for_the_group
     )
+
+
+def test_a_proposal_that_needs_positioning_does_not_drop_one_before_positioning_is_priced():
+    # Rome to LAX beats Nice to LAX on points and taxes, but getting to Rome
+    # isn't priced yet, so Nice to LAX may still be cheaper in cash overall.
+    seats = [
+        seat(flight_numbers="XX100", cabin=PE, points_per_seat=58_000, taxes_per_seat=usd("200")),
+        seat(flight_numbers="XX100", cabin=Y, points_per_seat=35_000, taxes_per_seat=usd("200")),
+        seat(origin="FCO", flight_numbers="XX300", cabin=PE, points_per_seat=55_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=Y, points_per_seat=30_000),
+    ]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert sorted(flights(result)) == ["XX100", "XX300"]
+
+
+def test_a_proposal_that_needs_no_positioning_drops_one_it_beats_that_does():
+    seats = [
+        seat(flight_numbers="XX100", cabin=PE, points_per_seat=55_000),
+        seat(flight_numbers="XX100", cabin=Y, points_per_seat=30_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=PE, points_per_seat=58_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=Y, points_per_seat=35_000, taxes_per_seat=usd("200")),
+    ]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert flights(result) == ["XX100"]

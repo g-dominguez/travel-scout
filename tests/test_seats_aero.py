@@ -90,6 +90,7 @@ def test_a_flight_is_read_with_its_details():
     assert connecting.taxes_per_seat == Money(Decimal("70.20"), "USD")
     assert connecting.seats_left == 4
     assert connecting.departs_at == "2027-03-03T07:40:00"  # local time, no "Z"
+    assert connecting.arrives_at == "2027-03-04T16:15:00"  # local time at HND
     assert connecting.airlines == "ZZ, QQ"
     assert connecting.flight_numbers == "ZZ 210, QQ 7"
     assert connecting.stops == 1
