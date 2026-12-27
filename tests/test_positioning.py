@@ -87,6 +87,8 @@ class World:
             clock=self.clock,
             storage=self.storage,
             spend_meter=FakeSpendMeter(),
+            planner_email="planner@example.com",
+            app_url="https://travel-scout.example",
         )
         self.engine.keep_transfer_partners(PARTNERS)
         self.brief_id = self.engine.draft(brief or europe_brief())
@@ -487,3 +489,27 @@ def test_positioning_after_arrive_by_but_within_its_stretch_is_labeled_stretched
 
     assert proposal.positioning[-1].on == date(2027, 7, 20)
     assert "stretched" in proposal.labels
+
+
+def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day():
+    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+    world = World(award(), prices)
+    world.model.failing = True
+
+    [proposal] = world.run()
+
+    assert proposal.positioning[0].cost == usd("950")
+
+
+def test_after_a_failed_model_call_the_next_build_asks_again():
+    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+    world = World(award(), prices, replies=[end_by_flight()])
+    world.model.failing = True
+    world.run()
+
+    world.model.failing = False
+    world.run()
+
+    assert len(world.model.prompts) == 2

@@ -252,3 +252,13 @@ def test_an_unsuccessful_response_is_a_failed_call():
 
     with pytest.raises(PositioningPriceError):
         source(FakeUrlopen(body)).train_estimate("Nice", "Rome")
+
+
+def test_a_failed_model_call_is_a_failed_train_estimate_not_no_estimate():
+    model = FakeModel()
+    model.failing = True
+
+    with pytest.raises(PositioningPriceError, match="model"):
+        source(FakeUrlopen(fixture("search_trains.json")), model=model).train_estimate(
+            "Nice", "Rome"
+        )

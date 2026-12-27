@@ -6,6 +6,7 @@ It holds no state of its own between calls; everything lives in Storage.
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone
 
+from travel_scout.alerts import decide_alerts
 from travel_scout.brief import Brief, BriefHistory, EndReason
 from travel_scout.ports import (
     AwardSearch,
@@ -15,13 +16,20 @@ from travel_scout.ports import (
     Clock,
     Mailer,
     Model,
+    ModelError,
     Outcome,
     PositioningPrices,
+    SearchPicks,
     SearchRecord,
     SpendMeter,
     Storage,
 )
-from travel_scout.positioning import PositioningPricer, SavedPrices, choose_positioning
+from travel_scout.positioning import (
+    PositioningPricer,
+    SavedPrices,
+    choose_positioning,
+    default_picks,
+)
 from travel_scout.proposal import PositioningPart, Proposal
 from travel_scout.proposal_builder import (
     BuiltProposals,
@@ -29,6 +37,7 @@ from travel_scout.proposal_builder import (
     needs_positioning,
     with_positioning,
 )
+from travel_scout.search_picks import check_picks, prompt_for
 from travel_scout.transfer_partners import TransferPartnerList
 
 NO_TRANSFER_PARTNERS = (
@@ -58,7 +67,11 @@ class Engine:
         clock: Clock,
         storage: Storage,
         spend_meter: SpendMeter,
+        planner_email: str,
+        app_url: str,
     ) -> None:
+        """`planner_email` is where alerts and summaries go. `app_url` is the
+        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -66,6 +79,8 @@ class Engine:
         self._clock = clock
         self._storage = storage
         self._spend_meter = spend_meter
+        self._planner_email = planner_email
+        self._app_url = app_url.rstrip("/")
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -119,17 +134,7 @@ class Engine:
             share = self.call_share(brief_id)
             if share.used_today >= share.calls_a_day:
                 continue
-            search = AwardSearch(
-                origin=brief.origin,
-                destination=brief.destination,
-                first_date=brief.leave_no_earlier_than,
-                last_date=brief.arrive_by,
-                cabins=frozenset(
-                    cabin
-                    for group in brief.booking_groups
-                    for cabin in group.acceptable_cabins
-                ),
-            )
+            search = self._next_search(brief_id, brief, share.used_today)
             at = self._clock.now()
             try:
                 seats = self._award_source.search(search)
@@ -150,6 +155,69 @@ class Engine:
                 )
             )
             self._storage.save_award_seats(brief_id, seats)
+
+    def pick_searches(self) -> None:
+        """Once a day per running Brief: ask the model for the day's searches
+        and keep the picks code accepts."""
+        today = self._today()
+        for brief_id, brief in self._running_briefs():
+            if self.todays_searches(brief_id) is not None:
+                continue
+            share = self.call_share(brief_id)
+            calls_left = max(share.calls_a_day - share.used_today, 0)
+            programs = self._reachable_programs(brief)
+            prompt = prompt_for(
+                brief,
+                day=today,
+                calls_left=calls_left,
+                programs=programs,
+                records=self.search_record(brief_id),
+            )
+            try:
+                reply = self._model.respond(prompt)
+            except ModelError:
+                # Nothing is kept, so the next run today asks again. Until
+                # then the runner searches the Brief's own route.
+                continue
+            picks = check_picks(
+                reply, brief, day=today, calls_left=calls_left, programs=programs
+            )
+            self._storage.save_search_picks(brief_id, picks)
+
+    def _reachable_programs(self, brief: Brief) -> frozenset[str]:
+        """The Loyalty Programs any of the Brief's Booking Groups can reach."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return frozenset()
+        cards = frozenset(
+            card for group in brief.booking_groups for card in group.card_programs
+        )
+        return partners.programs_for(cards)
+
+    def todays_searches(self, brief_id: str) -> SearchPicks | None:
+        """The searches picked for the Brief today, or None if none were."""
+        picks = self._storage.search_picks(brief_id)
+        if picks is None or picks.day != self._today():
+            return None
+        return picks
+
+    def _next_search(self, brief_id: str, brief: Brief, used_today: int) -> AwardSearch:
+        """The next of today's picked searches, in turn. Without picks for
+        today, the Brief's own route over its dates."""
+        picks = self.todays_searches(brief_id)
+        if picks is not None and picks.searches:
+            return picks.searches[used_today % len(picks.searches)]
+        return AwardSearch(
+            origin=brief.origin,
+            destination=brief.destination,
+            first_date=brief.leave_no_earlier_than,
+            last_date=brief.arrive_by,
+            cabins=frozenset(
+                cabin
+                for group in brief.booking_groups
+                for cabin in group.acceptable_cabins
+            ),
+        )
 
     def keep_transfer_partners(self, partners: TransferPartnerList) -> None:
         """The Planner's Transfer Partner list, replacing any kept before."""
@@ -175,11 +243,14 @@ class Engine:
             if self._storage.build_inputs(brief_id) == inputs:
                 continue  # nothing changed: no model call, no prices
             built = build_proposals(brief, seats, partners, self._today())
-            built = with_positioning(
-                brief, built, self._positioning(brief_id, brief, built, partners)
+            positioning, model_answered = self._positioning(
+                brief_id, brief, built, partners
             )
+            built = with_positioning(brief, built, positioning)
             self._storage.save_proposals(brief_id, list(built.proposals))
-            self._storage.save_build_inputs(brief_id, inputs)
+            if model_answered:
+                # Otherwise the next build asks the model again.
+                self._storage.save_build_inputs(brief_id, inputs)
 
     def _positioning(
         self,
@@ -187,15 +258,22 @@ class Engine:
         brief: Brief,
         built: BuiltProposals,
         partners: TransferPartnerList,
-    ) -> dict[int, tuple[PositioningPart, ...]]:
-        """Positioning for each Proposal that made the list and needs it. The
-        model chooses what to price, once per build."""
+    ) -> tuple[dict[int, tuple[PositioningPart, ...]], bool]:
+        """Positioning for each Proposal that made the list and needs it, and
+        whether the model answered. The model chooses what to price, once per
+        build; if the call fails, each end is flown on the award flight's day."""
         needing = [
             (i, p) for i, p in enumerate(built.proposals) if needs_positioning(brief, p)
         ]
         if not needing:
-            return {}
-        picks = choose_positioning(self._model, brief, [p for _, p in needing])
+            return {}, True
+        proposals = [p for _, p in needing]
+        model_answered = True
+        try:
+            picks = choose_positioning(self._model, brief, proposals)
+        except ModelError:
+            picks = [default_picks(brief, p) for p in proposals]
+            model_answered = False
         pricer = PositioningPricer(
             brief,
             SavedPrices(self._positioning_prices, self._storage, self._clock),
@@ -204,10 +282,11 @@ class Engine:
             ),
             partners,
         )
-        return {
+        parts = {
             i: pricer.parts(proposal, pick)
             for (i, proposal), pick in zip(needing, picks)
         }
+        return parts, model_answered
 
     def _award_flights(
         self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
@@ -244,6 +323,28 @@ class Engine:
             )
         )
         return seats
+
+    def send_alerts(self) -> None:
+        """Email the Planner about each running Brief's Proposals that are new
+        or worth a repeat, and send its weekly summary when one is due.
+        Ended Briefs get neither."""
+        for brief_id, brief in self._running_briefs():
+            decision = decide_alerts(
+                brief,
+                self._storage.proposals(brief_id),
+                self._storage.alert_history(brief_id),
+                now=self._clock.now(),
+                to=self._planner_email,
+                thread_link=self.thread_link(brief_id),
+            )
+            for email in decision.emails:
+                self._mailer.send(email)
+            # Saved only once sent, so a failed send is decided again next time.
+            self._storage.save_alert_history(brief_id, decision.history)
+
+    def thread_link(self, brief_id: str) -> str:
+        """Where the Brief's chat thread is."""
+        return f"{self._app_url}/briefs/{brief_id}"
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():

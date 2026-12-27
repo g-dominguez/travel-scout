@@ -30,6 +30,8 @@ def make_engine(award_source: FakeAwardSource) -> Engine:
         clock=FakeClock(datetime(2027, 2, 1, 12, tzinfo=timezone.utc)),
         storage=InMemoryStorage(),
         spend_meter=FakeSpendMeter(),
+        planner_email="planner@example.com",
+        app_url="https://travel-scout.example",
     )
 
 

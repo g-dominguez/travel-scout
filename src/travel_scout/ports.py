@@ -9,12 +9,15 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from travel_scout.brief import BriefHistory, Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
+
+if TYPE_CHECKING:
+    from travel_scout.alerts import AlertHistory
 
 
 # --- Award source -----------------------------------------------------------
@@ -30,6 +33,9 @@ class AwardSearch:
     first_date: date
     last_date: date
     cabins: frozenset[Cabin]
+    # Loyalty Programs to search, as the award source names them. Empty means
+    # every program.
+    programs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -121,9 +127,13 @@ class PositioningPrices(Protocol):
 # --- Model ------------------------------------------------------------------
 
 
+class ModelError(Exception):
+    """The model couldn't answer, for example because Bedrock refused the call."""
+
+
 class Model(Protocol):
     def respond(self, prompt: str) -> str:
-        """The model's reply to one prompt."""
+        """The model's reply to one prompt. Raises ModelError if the call failed."""
         ...
 
 
@@ -132,6 +142,8 @@ class Model(Protocol):
 
 @dataclass(frozen=True)
 class Email:
+    """One plain-text email to the Planner."""
+
     to: str
     subject: str
     body: str
@@ -177,6 +189,19 @@ class SearchRecord:
     at: datetime  # when the call was made, UTC
     outcome: Outcome
     seats_found: int = 0
+
+
+# --- Search picks -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SearchPicks:
+    """The searches picked for one Brief on one UTC day, after code checked
+    the model's picks. `rejected` says why each refused pick was refused."""
+
+    day: date
+    searches: tuple[AwardSearch, ...]
+    rejected: tuple[str, ...] = ()
 
 
 # --- Storage ----------------------------------------------------------------
@@ -233,4 +258,20 @@ class Storage(Protocol):
 
     def positioning_price(self, key: tuple) -> tuple[object, datetime] | None:
         """A saved lookup and when it was saved, or None if there is none."""
+        ...
+
+    def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
+        """Replace the Brief's latest search picks."""
+        ...
+
+    def search_picks(self, brief_id: str) -> SearchPicks | None:
+        """The Brief's latest search picks, or None if none were made yet."""
+        ...
+
+    def save_alert_history(self, brief_id: str, history: "AlertHistory") -> None:
+        """Replace what the Brief has been alerted about."""
+        ...
+
+    def alert_history(self, brief_id: str) -> "AlertHistory":
+        """What the Brief has been alerted about; empty if nothing yet."""
         ...

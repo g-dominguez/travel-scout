@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from travel_scout.alerts import AlertHistory
 from travel_scout.brief import BriefHistory
 from travel_scout.ports import (
     AwardSearch,
@@ -12,7 +13,9 @@ from travel_scout.ports import (
     Email,
     Fare,
     PositioningPriceError,
+    ModelError,
     Price,
+    SearchPicks,
     SearchRecord,
 )
 from travel_scout.proposal import Proposal
@@ -36,6 +39,10 @@ class FakeAwardSource:
         """Every seat is taken: later searches find nothing."""
         self._seats = []
 
+    def seats_back(self, seats: list[AwardSeat]) -> None:
+        """Seats are found again: later searches find these."""
+        self._seats = list(seats)
+
     def search(self, search: AwardSearch) -> list[AwardSeat]:
         self.searches.append(search)
         if self.failing or (search.origin, search.destination) in self.failing_routes:
@@ -47,6 +54,7 @@ class FakeAwardSource:
             and seat.destination == search.destination
             and search.first_date <= seat.departs_on <= search.last_date
             and seat.cabin in search.cabins
+            and (not search.programs or seat.program in search.programs)
         ]
 
 
@@ -85,14 +93,20 @@ class FakePositioningPrices:
 
 
 class FakeModel:
-    """Replies with scripted answers in order. Records each prompt."""
+    """Replies with scripted answers in order. Records each prompt.
+
+    Set `failing` to fail every call the way a Bedrock outage would.
+    """
 
     def __init__(self, replies: list[str] | None = None) -> None:
         self._replies = deque(replies or [])
         self.prompts: list[str] = []
+        self.failing = False
 
     def respond(self, prompt: str) -> str:
         self.prompts.append(prompt)
+        if self.failing:
+            raise ModelError("made-up outage")
         if not self._replies:
             raise AssertionError("FakeModel has no reply left for this prompt")
         return self._replies.popleft()
@@ -140,6 +154,8 @@ class InMemoryStorage:
         self._transfer_partners: TransferPartnerList | None = None
         self._build_inputs: dict[str, object] = {}
         self._positioning_prices: dict[tuple, tuple[object, datetime]] = {}
+        self._search_picks: dict[str, SearchPicks] = {}
+        self._alert_histories: dict[str, AlertHistory] = {}
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -192,3 +208,15 @@ class InMemoryStorage:
 
     def positioning_price(self, key: tuple) -> tuple[object, datetime] | None:
         return self._positioning_prices.get(key)
+
+    def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
+        self._search_picks[brief_id] = picks
+
+    def search_picks(self, brief_id: str) -> SearchPicks | None:
+        return self._search_picks.get(brief_id)
+
+    def save_alert_history(self, brief_id: str, history: AlertHistory) -> None:
+        self._alert_histories[brief_id] = history
+
+    def alert_history(self, brief_id: str) -> AlertHistory:
+        return self._alert_histories.get(brief_id, AlertHistory())

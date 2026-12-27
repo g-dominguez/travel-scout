@@ -6,6 +6,7 @@ import io
 import json
 import urllib.error
 import urllib.parse
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -196,6 +197,21 @@ def test_several_cabins_are_filtered_here_not_by_seats_aero():
     source(urlopen).search(bos_hnd(PE, Y))
 
     assert "cabins" not in sent_params(urlopen)
+
+
+def test_programs_are_sent_as_seats_aeros_sources():
+    urlopen = fixture("empty.json")
+    search = replace(bos_hnd(J), programs=frozenset({"united", "aeroplan"}))
+    source(urlopen).search(search)
+
+    assert sent_params(urlopen)["sources"] == "aeroplan,united"
+
+
+def test_a_search_for_every_program_sends_no_sources():
+    urlopen = fixture("empty.json")
+    source(urlopen).search(bos_hnd(J))
+
+    assert "sources" not in sent_params(urlopen)
 
 
 def test_a_search_with_no_cabins_is_refused_without_a_call():

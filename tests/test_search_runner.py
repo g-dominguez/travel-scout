@@ -52,6 +52,8 @@ class Setup:
             clock=self.clock,
             storage=InMemoryStorage(),
             spend_meter=FakeSpendMeter(),
+            planner_email="planner@example.com",
+            app_url="https://travel-scout.example",
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList(

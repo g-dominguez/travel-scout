@@ -1,0 +1,10 @@
+```json
+{"searches": [
+  {"origin": "NCE", "destination": "LAX", "first_date": "2027-07-17", "last_date": "2027-07-19", "programs": []},
+  {"origin": "LHR", "destination": "LAX", "first_date": "2027-07-17", "last_date": "2027-07-18", "programs": []},
+  {"origin": "MAD", "destination": "LAX", "first_date": "2027-07-17", "last_date": "2027-07-19", "programs": []},
+  {"origin": "FCO", "destination": "EWR", "first_date": "2027-07-17", "last_date": "2027-07-18", "programs": ["united", "aeroplan"]},
+  {"origin": "MXP", "destination": "JFK", "first_date": "2027-07-17", "last_date": "2027-07-17", "programs": ["delta"]},
+  {"origin": "LHR", "destination": "JFK", "first_date": "2027-07-17", "last_date": "2027-07-18", "programs": []}
+]}
+```

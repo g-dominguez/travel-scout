@@ -25,7 +25,7 @@ from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from travel_scout.ports import Fare, Model, PositioningPriceError, Price
+from travel_scout.ports import Fare, Model, ModelError, PositioningPriceError, Price
 
 API_URL = "https://api.firecrawl.dev/v2"
 TIMEOUT_SECONDS = 60
@@ -138,7 +138,12 @@ class FirecrawlPositioningPrices:
         ]
         if not hits:
             return None
-        reply = self._model.respond(_train_prompt(origin, destination, hits))
+        try:
+            reply = self._model.respond(_train_prompt(origin, destination, hits))
+        except ModelError:
+            raise PositioningPriceError(
+                "The model couldn't read the train search results."
+            ) from None
         return _read_estimate(reply, [hit["url"] for hit in hits])
 
     def _run(self, provider: str, capability: str, options: dict) -> dict:
