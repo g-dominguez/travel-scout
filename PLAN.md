@@ -23,11 +23,13 @@
 **Done when:** every item has an answer written under it, and the Transfer Partner list has a "last checked" date.
 
 ### 1. The Brief
-- [ ] A Brief with every required and optional field from the summary, including Booking Groups, Acceptable Cabins, a Points Limit per cabin, Stretches and Reach at both ends.
-- [ ] Validation that rejects a Brief code can't check (a missing limit, an empty Booking Group, "arrive by" before "leave no earlier than").
-- [ ] Versions: changing a Brief creates a new version that needs approval.
+- [X] A Brief with every required and optional field from the summary, including Booking Groups, Acceptable Cabins, a Points Limit per cabin, Stretches and Reach at both ends.
+- [X] Validation that rejects a Brief code can't check (a missing limit, an empty Booking Group, "arrive by" before "leave no earlier than").
+- [X] Versions: changing a Brief creates a new version that needs approval.
 
 **Done when:** tests pass for the Europe Brief (6 Travelers, mixed Acceptable Cabins) and a solo Brief, and invalid Briefs fail with a clear reason.
+
+**Write-up:** Done 2026-12-27 in PR #17 (issue #2), 27 tests, built test-first. The Brief, `validate()` and `BriefHistory` are in `src/travel_scout/brief.py`. `validate()` returns every reason at once. Besides the checks above, it also rejects a missing owner ID, no Booking Groups, a Traveler in two groups or listed twice, and any negative limit or Stretch. A Points Limit is only required for cabins some Booking Group accepts. One-way is enforced by shape: there is no return field. Tests run with sockets blocked, and the Europe and solo Briefs in `tests/briefs.py` use made-up data. Open: approving an older version again makes it the running one, which works as an undo. Decide whether to keep that before Briefs are stored.
 
 ### 2. Search and the call budget
 - [ ] One shared interface for award sources. seats.aero is the first source.
