@@ -30,6 +30,9 @@ class AwardSearch:
     first_date: date
     last_date: date
     cabins: frozenset[Cabin]
+    # Loyalty Programs to search, as the award source names them. Empty means
+    # every program.
+    programs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -92,9 +95,13 @@ class PositioningPrices(Protocol):
 # --- Model ------------------------------------------------------------------
 
 
+class ModelError(Exception):
+    """The model couldn't answer, for example because Bedrock refused the call."""
+
+
 class Model(Protocol):
     def respond(self, prompt: str) -> str:
-        """The model's reply to one prompt."""
+        """The model's reply to one prompt. Raises ModelError if the call failed."""
         ...
 
 
@@ -150,6 +157,19 @@ class SearchRecord:
     seats_found: int = 0
 
 
+# --- Search picks -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SearchPicks:
+    """The searches picked for one Brief on one UTC day, after code checked
+    the model's picks. `rejected` says why each refused pick was refused."""
+
+    day: date
+    searches: tuple[AwardSearch, ...]
+    rejected: tuple[str, ...] = ()
+
+
 # --- Storage ----------------------------------------------------------------
 
 
@@ -188,4 +208,12 @@ class Storage(Protocol):
 
     def search_records(self) -> list[SearchRecord]:
         """Every search ever recorded, oldest first."""
+        ...
+
+    def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
+        """Replace the Brief's latest search picks."""
+        ...
+
+    def search_picks(self, brief_id: str) -> SearchPicks | None:
+        """The Brief's latest search picks, or None if none were made yet."""
         ...

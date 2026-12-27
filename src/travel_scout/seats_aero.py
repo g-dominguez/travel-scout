@@ -12,6 +12,8 @@ aaafe90bea10e10bfc7a12496baf0e9eed0a4e38, and adapted:
   decides what fits a Brief, against Stretches the source doesn't know about.
 - Raises AwardSourceError when a call fails, instead of returning a status.
   An empty list always means the search ran and found nothing.
+- A search limited to some Loyalty Programs sends them as seats.aero's
+  `sources`.
 - Taxes keep their currency: seats.aero quotes some programs in EUR or others.
 
 Fixes made to the original are copied across by hand. Note the new commit
@@ -133,6 +135,9 @@ def build_params(search: AwardSearch) -> dict:
     if len(search.cabins) == 1:
         [cabin] = search.cabins
         params["cabins"] = CABIN_NAMES[cabin]
+    if search.programs:
+        # seats.aero calls Loyalty Programs "sources"
+        params["sources"] = ",".join(sorted(search.programs))
     return params
 
 
