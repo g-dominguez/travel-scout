@@ -33,10 +33,12 @@
 
 ### 2. Search and the call budget
 - [X] One shared interface for award sources. seats.aero is the first source.
-- [ ] A search list runner that splits 600 calls a day between running Briefs and never goes over.
-- [ ] A record of every search and its result, so nothing is repeated without reason.
+- [X] A search list runner that splits 600 calls a day between running Briefs and never goes over.
+- [X] A record of every search and its result, so nothing is repeated without reason.
 
 **Done when:** tests show the runner stopping at its budget, splitting it between two Briefs, and treating "the call failed" differently from "no seats". No network calls in tests.
+
+**Write-up:** Done 2026-12-27 (issue #5), 11 tests in `tests/test_search_runner.py`, built test-first at the Engine seam with a fake clock. The search record is the budget's ledger: today's calls are counted from it by UTC date, so the 600 resets at midnight UTC. Each running Brief's share is 600 split evenly (`Engine.call_share`, rounded down, so 7 Briefs get 85 each and 5 calls go unused). A Brief searches while it is under its share and the day is under 600, so a Brief approved late in the day only gets what is left. Each record holds the search, the time and the outcome: seats, no seats or failed. A failed call counts against the budget and keeps the last seats found, while "no seats" clears them. Booked and Stop end a Brief (`Engine.booked`, `Engine.stop`) and its share goes to the others at once. A Brief ends by itself on the first UTC day after "arrive by" plus its Stretch, checked when searches run. Open: the runner still makes one search per Brief from its route and dates. Choosing searches and skipping needless repeats from the record is the Plan step (Stage 4).
 
 ### 3. Building Proposals
 - [ ] Combine flights into Proposals: every Booking Group on the same flights, in an Acceptable Cabin, through a program its cards transfer to, within the Points Limit or its Stretch.

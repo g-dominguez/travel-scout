@@ -3,18 +3,35 @@
 It holds no state of its own between calls; everything lives in Storage.
 """
 
-from travel_scout.brief import Brief, BriefHistory
+from dataclasses import dataclass
+from datetime import date, timedelta, timezone
+
+from travel_scout.brief import Brief, BriefHistory, EndReason
 from travel_scout.ports import (
     AwardSearch,
     AwardSource,
+    AwardSourceError,
     Clock,
     Mailer,
     Model,
+    Outcome,
     PositioningPrices,
+    SearchRecord,
     SpendMeter,
     Storage,
 )
 from travel_scout.proposal import GroupChoice, Proposal
+
+DAILY_CALLS = 600
+"""seats.aero calls a day for all Briefs together. The day resets at midnight UTC."""
+
+
+@dataclass(frozen=True)
+class CallShare:
+    """A Brief's part of today's calls, as its thread shows it."""
+
+    calls_a_day: int
+    used_today: int
 
 
 class Engine:
@@ -47,19 +64,76 @@ class Engine:
         history.approve(version)
         self._storage.save_brief(brief_id, history)
 
+    def booked(self, brief_id: str) -> None:
+        """The Planner tapped Booked: the Brief ends and stops searching."""
+        self._end(brief_id, EndReason.BOOKED)
+
+    def stop(self, brief_id: str) -> None:
+        """The Planner tapped Stop: the Brief ends and stops searching."""
+        self._end(brief_id, EndReason.STOPPED)
+
+    def ended_because(self, brief_id: str) -> EndReason | None:
+        """Why the Brief ended, or None while it hasn't."""
+        return self._storage.brief(brief_id).ended_because
+
+    def _end(self, brief_id: str, reason: EndReason) -> None:
+        history = self._storage.brief(brief_id)
+        history.end(reason)
+        self._storage.save_brief(brief_id, history)
+
+    def call_share(self, brief_id: str) -> CallShare:
+        """The Brief's even share of today's calls, and how many it has used."""
+        running = [running_id for running_id, _ in self._running_briefs()]
+        calls_a_day = DAILY_CALLS // len(running) if brief_id in running else 0
+        used_today = sum(
+            1 for record in self._calls_today() if record.brief_id == brief_id
+        )
+        return CallShare(calls_a_day, used_today)
+
+    def search_record(self, brief_id: str) -> list[SearchRecord]:
+        """Every search made for the Brief and its outcome, oldest first."""
+        return [
+            record
+            for record in self._storage.search_records()
+            if record.brief_id == brief_id
+        ]
+
     def run_due_searches(self) -> None:
+        self._end_briefs_past_arrive_by()
         for brief_id, brief in self._running_briefs():
-            seats = self._award_source.search(
-                AwardSearch(
-                    origin=brief.origin,
-                    destination=brief.destination,
-                    first_date=brief.leave_no_earlier_than,
-                    last_date=brief.arrive_by,
-                    cabins=frozenset(
-                        cabin
-                        for group in brief.booking_groups
-                        for cabin in group.acceptable_cabins
-                    ),
+            if len(self._calls_today()) >= DAILY_CALLS:
+                return
+            share = self.call_share(brief_id)
+            if share.used_today >= share.calls_a_day:
+                continue
+            search = AwardSearch(
+                origin=brief.origin,
+                destination=brief.destination,
+                first_date=brief.leave_no_earlier_than,
+                last_date=brief.arrive_by,
+                cabins=frozenset(
+                    cabin
+                    for group in brief.booking_groups
+                    for cabin in group.acceptable_cabins
+                ),
+            )
+            at = self._clock.now()
+            try:
+                seats = self._award_source.search(search)
+            except AwardSourceError:
+                # An outage says nothing about availability: keep the last
+                # seats found and record the call as failed.
+                self._storage.record_search(
+                    SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
+                )
+                continue
+            self._storage.record_search(
+                SearchRecord(
+                    brief_id,
+                    search,
+                    at,
+                    outcome=Outcome.SEATS if seats else Outcome.NO_SEATS,
+                    seats_found=len(seats),
                 )
             )
             self._storage.save_award_seats(brief_id, seats)
@@ -86,6 +160,23 @@ class Engine:
             ]
             self._storage.save_proposals(brief_id, proposals)
 
+    def _end_briefs_past_arrive_by(self) -> None:
+        for brief_id, brief in self._running_briefs():
+            if self._today() > _last_day(brief):
+                self._end(brief_id, EndReason.ARRIVE_BY_PASSED)
+
+    def _today(self) -> date:
+        return self._clock.now().astimezone(timezone.utc).date()
+
+    def _calls_today(self) -> list[SearchRecord]:
+        """Today's calls, by the UTC date of the clock."""
+        today = self._today()
+        return [
+            record
+            for record in self._storage.search_records()
+            if record.at.astimezone(timezone.utc).date() == today
+        ]
+
     def _running_briefs(self) -> list[tuple[str, Brief]]:
         """Each Brief with an approved version, paired with its ID."""
         running = []
@@ -98,3 +189,8 @@ class Engine:
     def proposals(self, brief_id: str) -> list[Proposal]:
         """The Brief's current Proposals, as last built."""
         return self._storage.proposals(brief_id)
+
+
+def _last_day(brief: Brief) -> date:
+    """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
+    return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)

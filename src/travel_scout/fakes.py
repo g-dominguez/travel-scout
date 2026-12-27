@@ -5,19 +5,38 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from travel_scout.brief import BriefHistory
-from travel_scout.ports import AwardSearch, AwardSeat, Email, Price
+from travel_scout.ports import (
+    AwardSearch,
+    AwardSeat,
+    AwardSourceError,
+    Email,
+    Price,
+    SearchRecord,
+)
 from travel_scout.proposal import Proposal
 
 
 class FakeAwardSource:
-    """Answers searches from a fixed list of made-up seats. Records each search."""
+    """Answers searches from a list of made-up seats. Records each search.
+
+    Set `failing` to fail every call, or add (origin, destination) pairs to
+    `failing_routes` to fail only those, the way an outage would.
+    """
 
     def __init__(self, seats: list[AwardSeat] | None = None) -> None:
         self._seats = list(seats or [])
         self.searches: list[AwardSearch] = []
+        self.failing = False
+        self.failing_routes: set[tuple[str, str]] = set()
+
+    def seats_gone(self) -> None:
+        """Every seat is taken: later searches find nothing."""
+        self._seats = []
 
     def search(self, search: AwardSearch) -> list[AwardSeat]:
         self.searches.append(search)
+        if self.failing or (search.origin, search.destination) in self.failing_routes:
+            raise AwardSourceError("made-up outage")
         return [
             seat
             for seat in self._seats
@@ -103,6 +122,7 @@ class InMemoryStorage:
         self._briefs: dict[str, BriefHistory] = {}
         self._seats: dict[str, list[AwardSeat]] = {}
         self._proposals: dict[str, list[Proposal]] = {}
+        self._search_records: list[SearchRecord] = []
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -129,3 +149,9 @@ class InMemoryStorage:
 
     def proposals(self, brief_id: str) -> list[Proposal]:
         return list(self._proposals.get(brief_id, []))
+
+    def record_search(self, record: SearchRecord) -> None:
+        self._search_records.append(record)
+
+    def search_records(self) -> list[SearchRecord]:
+        return list(self._search_records)

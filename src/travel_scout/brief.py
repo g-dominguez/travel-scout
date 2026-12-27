@@ -177,12 +177,31 @@ class InvalidBrief(Exception):
         self.reasons = reasons
 
 
+class EndReason(Enum):
+    BOOKED = "booked"
+    STOPPED = "stopped"
+    ARRIVE_BY_PASSED = '"arrive by" passed'
+
+
 class BriefHistory:
-    """Every version of one Brief. Only an approved version ever runs."""
+    """Every version of one Brief. Only an approved version ever runs, and
+    none runs once the Brief has ended."""
 
     def __init__(self, first_draft: Brief) -> None:
         self._versions = [first_draft]
         self._approved: int | None = None
+        self._ended_because: EndReason | None = None
+
+    @property
+    def ended_because(self) -> EndReason | None:
+        """Why the Brief ended, or None while it hasn't."""
+        return self._ended_because
+
+    def end(self, reason: EndReason) -> None:
+        """End the Brief for good. Ending one that has already ended keeps the
+        first reason."""
+        if self._ended_because is None:
+            self._ended_because = reason
 
     def revise(self, changed: Brief) -> int:
         """Add a changed Brief as a new version. It runs only once approved."""
@@ -199,7 +218,8 @@ class BriefHistory:
         self._approved = version
 
     def runnable(self) -> Brief | None:
-        """The most recently approved version, or None if none is approved yet."""
-        if self._approved is None:
+        """The most recently approved version, or None if none is approved yet
+        or the Brief has ended."""
+        if self._approved is None or self._ended_because is not None:
             return None
         return self._versions[self._approved - 1]

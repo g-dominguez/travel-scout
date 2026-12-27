@@ -8,6 +8,7 @@ later stages use them.
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from enum import Enum
 from typing import Protocol
 
 from travel_scout.brief import BriefHistory, Cabin
@@ -128,6 +129,26 @@ class SpendMeter(Protocol):
         ...
 
 
+# --- Search record ----------------------------------------------------------
+
+
+class Outcome(Enum):
+    SEATS = "seats"
+    NO_SEATS = "no seats"
+    FAILED = "failed"  # the call failed; says nothing about availability
+
+
+@dataclass(frozen=True)
+class SearchRecord:
+    """One call to the award source, made for one Brief, and what came back."""
+
+    brief_id: str
+    search: AwardSearch
+    at: datetime  # when the call was made, UTC
+    outcome: Outcome
+    seats_found: int = 0
+
+
 # --- Storage ----------------------------------------------------------------
 
 
@@ -151,3 +172,11 @@ class Storage(Protocol):
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None: ...
 
     def proposals(self, brief_id: str) -> list[Proposal]: ...
+
+    def record_search(self, record: SearchRecord) -> None:
+        """Add one search to the record. Records are never changed or removed."""
+        ...
+
+    def search_records(self) -> list[SearchRecord]:
+        """Every search ever recorded, oldest first."""
+        ...
