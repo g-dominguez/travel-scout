@@ -15,7 +15,7 @@ TravelScoutStack(
     app,
     "TravelScout",
     settings=Settings.from_context(app.node),
-    description="Travel Scout - scheduled award search, search picks and Proposals",
+    description="Travel Scout - scheduled award search, search picks, Proposals and the chat",
     env=cdk.Environment(
         account=os.environ.get("CDK_DEFAULT_ACCOUNT"),
         region=os.environ.get("CDK_DEFAULT_REGION"),

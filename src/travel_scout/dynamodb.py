@@ -13,6 +13,8 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
 - `POSITIONING_PRICE` / the lookup's key as JSON: a saved Positioning price
   and when it was saved. `expires_at` (epoch seconds) lets DynamoDB's TTL
   remove it once no lookup would reuse it.
+- `THREAD` / thread ID: one Brief's chat thread. Its Brief, once it has one,
+  is stored under the same ID in `BRIEF`
 - `SEARCH_RECORD` / `{UTC time}#{random}`: one search, never changed, so a
   query in sort-key order gives the record oldest first
 
@@ -28,6 +30,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from travel_scout.alerts import AlertHistory
 from travel_scout.brief import Brief, BriefHistory
+from travel_scout.chat import Thread
 from travel_scout.codec import decode, encode
 from travel_scout.ports import (
     AwardSearch,
@@ -46,6 +49,7 @@ PARTITION_KEY = "pk"
 SORT_KEY = "sk"
 
 _BRIEFS = "BRIEF"
+_THREADS = "THREAD"
 _SEARCH_RECORDS = "SEARCH_RECORD"
 _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
 _POSITIONING_PRICES = "POSITIONING_PRICE"
@@ -109,6 +113,29 @@ class DynamoDbStorage:
         return [
             item[SORT_KEY]["S"]
             for item in self._query(_BRIEFS, ProjectionExpression=SORT_KEY)
+        ]
+
+    # --- Chat threads -------------------------------------------------------
+
+    def add_thread(self, thread: Thread) -> str:
+        # The same ID form as a Brief's, since the thread's Brief takes its ID.
+        thread_id = f"{datetime.now(UTC):%Y%m%d%H%M%S%f}-{uuid.uuid4().hex[:8]}"
+        self._put(_THREADS, thread_id, thread)
+        return thread_id
+
+    def thread(self, thread_id: str) -> Thread:
+        found = self._get(_THREADS, thread_id, Thread)
+        if found is None:
+            raise KeyError(thread_id)
+        return found
+
+    def save_thread(self, thread_id: str, thread: Thread) -> None:
+        self._put(_THREADS, thread_id, thread)
+
+    def thread_ids(self) -> list[str]:
+        return [
+            item[SORT_KEY]["S"]
+            for item in self._query(_THREADS, ProjectionExpression=SORT_KEY)
         ]
 
     # --- What each Brief has found -------------------------------------------

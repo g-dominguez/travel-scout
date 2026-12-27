@@ -27,6 +27,7 @@ from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk import aws_ses as ses
 from constructs import Construct
 
+from chat import WebApp, add_chat
 from spend_cap import SpendCap
 from travel_scout.aws_spend import DEFAULT_BUDGET_NAME
 from travel_scout.bedrock import DEFAULT_MODEL_ID, MODEL_ID_VARIABLE
@@ -58,6 +59,10 @@ class Settings:
     app_url: str = ""
     search_every_minutes: int = 2
     build_proposals_every_minutes: int = 60
+    # The chat (issue #14)
+    web_dist: str = ""  # the built page; "" means web/dist (`npm --prefix web run build`)
+    login_domain_prefix: str = ""  # "" means travel-scout-{account}
+    dev_url: str = ""  # e.g. http://localhost:5173 to sign in from a local page
     # Email (issue #13). The From address; empty means the Planner's own.
     sender_email: str = ""
     # False when the sender was verified in SES outside this stack.
@@ -85,6 +90,8 @@ class Settings:
             build_proposals_every_minutes=get(
                 "buildProposalsEveryMinutes", d.build_proposals_every_minutes
             ),
+            login_domain_prefix=get("loginDomainPrefix", d.login_domain_prefix),
+            dev_url=get("devUrl", d.dev_url),
             sender_email=get("senderEmail", d.sender_email),
             manage_sender_identity=_flag(
                 node.try_get_context("manageSenderIdentity"), d.manage_sender_identity
@@ -132,13 +139,15 @@ class TravelScoutStack(Stack):
         code = lambda_.Code.from_asset(
             str(SOURCE), exclude=["**/__pycache__", "**/*.pyc", "*.egg-info"]
         )
+        # The chat page; its URL is the app URL unless one is configured.
+        self.web = WebApp(self, "Web")
         environment = {
             TABLE_VARIABLE: self.table.table_name,
             SEATS_AERO_SECRET_VARIABLE: settings.seats_aero_secret_name,
             FIRECRAWL_SECRET_VARIABLE: settings.firecrawl_secret_name,
             MODEL_ID_VARIABLE: settings.model_id,
             PLANNER_EMAIL_VARIABLE: settings.planner_email,
-            APP_URL_VARIABLE: settings.app_url,
+            APP_URL_VARIABLE: settings.app_url or self.web.url,
         }
 
         def job(
@@ -232,6 +241,7 @@ class TravelScoutStack(Stack):
             targets=[targets.LambdaFunction(self.build_proposals, retry_attempts=0)],
         )
 
+        add_chat(self, settings=settings, web=self.web, code=code, environment=environment)
         self.send_alerts = self._add_email(settings, job)
 
         # --- Spend cap (issue #12) -------------------------------------------
@@ -269,11 +279,6 @@ class TravelScoutStack(Stack):
                 "Set -c plannerEmail=... to send alerts (docs/deploy.md).",
             )
             return None
-        if not settings.app_url:
-            Annotations.of(self).add_warning_v2(
-                "travel-scout:no-app-url",
-                "No appUrl in context, so alert links to a Brief's thread are relative.",
-            )
         sender = settings.sender_email or settings.planner_email
 
         if settings.manage_sender_identity:

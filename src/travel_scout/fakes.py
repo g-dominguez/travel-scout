@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from travel_scout.alerts import AlertHistory
 from travel_scout.brief import BriefHistory
+from travel_scout.chat import Thread
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
@@ -177,6 +178,7 @@ class InMemoryStorage:
         self._positioning_prices: dict[tuple, tuple[object, datetime]] = {}
         self._search_picks: dict[str, SearchPicks] = {}
         self._alert_histories: dict[str, AlertHistory] = {}
+        self._threads: dict[str, Thread] = {}
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -244,3 +246,17 @@ class InMemoryStorage:
 
     def alert_history(self, brief_id: str) -> AlertHistory:
         return self._alert_histories.get(brief_id, AlertHistory())
+
+    def add_thread(self, thread: Thread) -> str:
+        thread_id = f"thread-{len(self._threads) + 1}"
+        self._threads[thread_id] = thread
+        return thread_id
+
+    def thread(self, thread_id: str) -> Thread:
+        return self._threads[thread_id]
+
+    def save_thread(self, thread_id: str, thread: Thread) -> None:
+        self._threads[thread_id] = thread
+
+    def thread_ids(self) -> list[str]:
+        return list(self._threads)

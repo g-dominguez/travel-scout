@@ -1,0 +1,5 @@
+{
+  "apiUrl": "http://localhost:3000",
+  "loginDomain": "https://example.auth.us-east-1.amazoncognito.com",
+  "userPoolClientId": "replace-for-local-dev"
+}

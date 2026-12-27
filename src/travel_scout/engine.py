@@ -3,12 +3,31 @@
 It holds no state of its own between calls; everything lives in Storage.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta, timezone
 from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
-from travel_scout.brief import Brief, BriefHistory, EndReason
+from travel_scout.brief import Brief, BriefHistory, EndReason, InvalidBrief
+from travel_scout.chat import (
+    BriefCard,
+    Message,
+    MessageKind,
+    Thread,
+    ThreadStatus,
+    ThreadView,
+    UnreadableReply,
+    apply_extraction,
+    brief_from,
+    card_rows,
+    default_question,
+    extraction_prompt,
+    missing,
+    question_prompt,
+    read_extraction,
+    title_of,
+    with_vague_words,
+)
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
@@ -456,6 +475,11 @@ class Engine:
             if record.at.astimezone(timezone.utc).date() == today
         ]
 
+    def running_brief(self, brief_id: str) -> Brief | None:
+        """The version of the Brief that runs, or None if none is approved
+        or the Brief has ended."""
+        return self._storage.brief(brief_id).runnable()
+
     def running_brief_ids(self) -> list[str]:
         """The IDs of Briefs with an approved version that haven't ended."""
         return [brief_id for brief_id, _ in self._running_briefs()]
@@ -468,6 +492,166 @@ class Engine:
             if brief is not None:
                 running.append((brief_id, brief))
         return running
+
+    # --- The chat thread ----------------------------------------------------
+
+    def start_thread(self, *, owner_id: str, prompt: str) -> str:
+        """The Planner's first message opens a thread. Returns the thread's ID,
+        which becomes its Brief's ID. Nothing runs until a version is approved."""
+        thread_id = self._storage.add_thread(Thread(owner_id=owner_id, messages=()))
+        self.say(thread_id, prompt)
+        return thread_id
+
+    def say(self, thread_id: str, text: str) -> None:
+        """A message from the Planner. The model reads it into values; code
+        asks for whatever required value is still missing, or shows the Brief
+        card once nothing is. A changed Brief is a new version to approve."""
+        thread = self._storage.thread(thread_id).add(self._message(MessageKind.PLANNER, text))
+        ended = self._ended(thread_id, thread)
+        if ended is not None:
+            note = f"This Brief has ended ({ended.value}). Start a new thread for a new Brief."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        last = thread.last_question
+        try:
+            reply = self._model.respond(
+                extraction_prompt(thread.draft, last.text if last else None, text, self._today())
+            )
+            values, vague = read_extraction(reply)
+        except (ModelError, UnreadableReply):
+            note = "Travel Scout couldn't read that just now. Please send it again."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        draft = apply_extraction(thread.draft, values, text)
+        changed = draft != thread.draft
+        thread = replace(thread, draft=draft)
+        asks = with_vague_words(missing(draft), vague)
+        if asks:
+            thread = thread.add(
+                self._message(MessageKind.QUESTION, self._phrase(asks, text), asks=tuple(asks))
+            )
+        elif not changed and thread.card_version is not None:
+            thread = thread.add(
+                self._message(
+                    MessageKind.NOTE,
+                    "Nothing in the Brief changed. Its latest card is above.",
+                )
+            )
+        else:
+            brief = brief_from(draft, thread.owner_id)
+            version = self._store_version(thread_id, thread, brief)
+            thread = replace(thread, card_version=version).add(
+                self._message(
+                    MessageKind.BRIEF_CARD,
+                    f"Here is the Brief, version {version}. "
+                    "Nothing runs until you tap Approve.",
+                    card=BriefCard(version, card_rows(brief)),
+                )
+            )
+        self._storage.save_thread(thread_id, thread)
+
+    def approve_thread(self, thread_id: str, version: int) -> None:
+        """The Planner tapped Approve on a Brief card. Only the latest card can
+        be approved; the Brief's own validation decides whether it runs."""
+        thread = self._storage.thread(thread_id)
+        if self._ended(thread_id, thread) is not None:
+            reply = self._message(MessageKind.NOTE, "This Brief has ended.")
+        elif version != thread.card_version:
+            reply = self._message(
+                MessageKind.NOTE,
+                f"Version {version} isn't the latest card. Approve the latest one.",
+            )
+        else:
+            try:
+                self.approve(thread_id, version)
+            except InvalidBrief as refused:
+                reply = self._message(
+                    MessageKind.NOT_APPROVED,
+                    f"Version {version} can't be approved yet. Tell me what to change.",
+                    version=version,
+                    reasons=tuple(refused.reasons),
+                )
+            else:
+                share = self.call_share(thread_id)
+                reply = self._message(
+                    MessageKind.APPROVED,
+                    f"Version {version} approved. Searches start on the next run, "
+                    f"within this Brief's share of {share.calls_a_day} calls a day.",
+                    version=version,
+                )
+        self._storage.save_thread(thread_id, thread.add(reply))
+
+    def thread(self, thread_id: str) -> ThreadView:
+        """The thread as the Planner sees it, with the Brief's share of the
+        daily call budget. Raises KeyError if there is no such thread."""
+        thread = self._storage.thread(thread_id)
+        history = self._history(thread_id, thread)
+        approved = history.approved_version if history else None
+        ended = history.ended_because if history else None
+        if ended is not None:
+            status = ThreadStatus.ENDED
+        elif approved is not None:
+            status = ThreadStatus.RUNNING
+        elif thread.card_version is not None:
+            status = ThreadStatus.WAITING_FOR_APPROVAL
+        else:
+            status = ThreadStatus.DRAFTING
+        share = self.call_share(thread_id)
+        return ThreadView(
+            thread_id=thread_id,
+            owner_id=thread.owner_id,
+            title=title_of(thread),
+            status=status,
+            messages=thread.messages,
+            approved_version=approved,
+            pending_version=(
+                thread.card_version
+                if ended is None and thread.card_version != approved
+                else None
+            ),
+            calls_a_day=share.calls_a_day,
+            calls_used_today=share.used_today,
+            ended_because=ended.value if ended else None,
+        )
+
+    def threads(self, owner_id: str) -> list[ThreadView]:
+        """The Planner's threads, newest first."""
+        views = [self.thread(thread_id) for thread_id in self._storage.thread_ids()]
+        return [view for view in reversed(views) if view.owner_id == owner_id]
+
+    def _phrase(self, asks, text: str) -> str:
+        """The model words the questions code chose; code's own wording if
+        the call fails."""
+        try:
+            phrased = self._model.respond(question_prompt(asks, text)).strip()
+        except ModelError:
+            phrased = ""
+        return phrased or default_question(asks)
+
+    def _store_version(self, thread_id: str, thread: Thread, brief: Brief) -> int:
+        """The Brief's version number, adding it as a new version if it differs
+        from the latest. A new version doesn't run until approved."""
+        if thread.card_version is None:
+            self._storage.save_brief(thread_id, BriefHistory(brief))
+            return 1
+        history = self._storage.brief(thread_id)
+        if history.versions[-1] == brief:
+            return len(history.versions)
+        version = history.revise(brief)
+        self._storage.save_brief(thread_id, history)
+        return version
+
+    def _history(self, thread_id: str, thread: Thread) -> BriefHistory | None:
+        if thread.card_version is None:
+            return None
+        return self._storage.brief(thread_id)
+
+    def _ended(self, thread_id: str, thread: Thread) -> EndReason | None:
+        history = self._history(thread_id, thread)
+        return history.ended_because if history else None
+
+    def _message(self, kind: MessageKind, text: str, **extra) -> Message:
+        return Message(kind=kind, text=text, at=self._clock.now(), **extra)
 
     def proposals(self, brief_id: str) -> list[Proposal]:
         """The Brief's current Proposals, as last built."""

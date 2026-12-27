@@ -18,6 +18,7 @@ from travel_scout.transfer_partners import TransferPartnerList
 
 if TYPE_CHECKING:
     from travel_scout.alerts import AlertHistory
+    from travel_scout.chat import Thread
 
 
 # --- Award source -----------------------------------------------------------
@@ -299,4 +300,19 @@ class Storage(Protocol):
 
     def alert_history(self, brief_id: str) -> "AlertHistory":
         """What the Brief has been alerted about; empty if nothing yet."""
+        ...
+
+    def add_thread(self, thread: "Thread") -> str:
+        """Store a new chat thread and return its ID. Its Brief, once it has
+        one, is stored under the same ID with `save_brief`."""
+        ...
+
+    def thread(self, thread_id: str) -> "Thread":
+        """A stored thread. Raises KeyError if there is none."""
+        ...
+
+    def save_thread(self, thread_id: str, thread: "Thread") -> None: ...
+
+    def thread_ids(self) -> list[str]:
+        """Every thread's ID, oldest first."""
         ...

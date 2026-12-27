@@ -9,7 +9,9 @@ The stack (`infra/stack.py`, ADR 0003) holds one DynamoDB table and three schedu
 | Build Proposals | `travel_scout.handlers.build_proposals` | every hour | table, Bedrock, seats.aero and Firecrawl secrets |
 | Alerts | `travel_scout.handlers.send_alerts` | every 10 minutes | table, SES (send only, from the sender address) |
 
-Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)). The chat (issue #14) isn't in the stack yet. Until the chat exists, Briefs are added with the admin command line below.
+Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)).
+
+The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table and calls Bedrock). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
 
 ## Prerequisites
 
@@ -17,8 +19,9 @@ Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend
 2. **A US Region.** The default model is the `us.anthropic.claude-sonnet-5-5` inference profile, which is called from a US Region such as `us-east-1`, `us-east-2` or `us-west-2`. Set `AWS_REGION` (or `CDK_DEFAULT_REGION`) to it.
 3. **Bedrock model access.** The account must be able to call the model. If Anthropic models haven't been used in the account before, submit Anthropic's use case form in the Bedrock console first.
 4. **Lambda concurrency.** The stack reserves 3 concurrent executions (4 with the Alerts job), and Lambda keeps at least 10 unreserved. Check that `aws lambda get-account-settings` shows `ConcurrentExecutions` of at least 14. New accounts sometimes have 10; request an increase in Service Quotas if so.
-5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2`). No global CDK install is needed.
-6. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
+5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2` and the chat page). No global CDK install is needed.
+6. **The chat page, built**, before every `synth`, `diff` or `deploy`: `npm --prefix web ci && npm --prefix web run build`. Synth stops with a message if `web/dist` is missing.
+7. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
 
 ## Secrets the stack expects
 
@@ -49,12 +52,12 @@ npx aws-cdk@2 diff TravelScout # what would change
 npx aws-cdk@2 deploy TravelScout
 ```
 
-Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl`, `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60), `senderEmail`, `manageSenderIdentity` (default true), `sendAlertsEveryMinutes` (default 10), and the spend cap settings (`monthlySpendCapUsd`, `firecrawlUsdPerCredit`, `budgetName`). The email settings are explained under [Email](#email-alerts-weekly-summaries-and-a-test-email).
+Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl` (default: the chat page's CloudFront URL, so it rarely needs setting), `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60), `senderEmail`, `manageSenderIdentity` (default true), `sendAlertsEveryMinutes` (default 10), the spend cap settings (`monthlySpendCapUsd`, `firecrawlUsdPerCredit`, `budgetName`), and for the chat `loginDomainPrefix` (default `travel-scout-<account ID>`; the Cognito login domain prefix, which must be unused in the Region) and `devUrl` (e.g. `http://localhost:5173`, to sign in from a page run locally; leave empty in normal use). The email settings are explained under [Email](#email-alerts-weekly-summaries-and-a-test-email).
 
 The repo is public, so don't put your email address or app URL in the committed `cdk.json`. Pass them with `-c` on every `cdk` command, or keep them in `~/.cdk.json` (CDK's per-user settings file, outside the repo):
 
 ```sh
-npx aws-cdk@2 deploy TravelScout -c plannerEmail=you@example.com -c appUrl=https://...
+npx aws-cdk@2 deploy TravelScout -c plannerEmail=you@example.com
 ```
 
 Without `plannerEmail`, synth warns and the spend cap's budget is deployed with no 80% alarm email.
@@ -64,6 +67,32 @@ The deploy prints these outputs; keep them for the steps below:
 - `TableName`
 - `PickSearchesFunction`, `RunSearchesFunction`, `BuildProposalsFunction`, and `SendAlertsFunction` when `plannerEmail` is set
 - `...FunctionLogs`: each job's log group
+- `AppUrl`: the chat page (`https://<id>.cloudfront.net`). A Brief's thread is at `AppUrl/briefs/<Brief ID>`, the link alert emails use.
+- `UserPoolId`, `UserPoolClientId`, `LoginUrl`: the login
+- `ChatApiUrl`, `ChatFunction`, `ChatFunctionLogs`: the chat API and its Lambda
+
+The deploy also writes `config.json` next to the page with the API URL, login URL and app client ID, so the page needs no other configuration. CloudFront can take a few minutes to serve a new deploy everywhere.
+
+## Create the Planner's login
+
+There is no sign-up page: the user pool only takes users made by an administrator. Make the one user from the CLI with your own credentials, using the `UserPoolId` output and the Planner's email:
+
+```sh
+aws cognito-idp admin-create-user --user-pool-id <UserPoolId> \
+  --username planner@example.com \
+  --user-attributes Name=email,Value=planner@example.com Name=email_verified,Value=true \
+  --desired-delivery-mediums EMAIL
+```
+
+Cognito emails a temporary password (valid 3 days). Open `AppUrl`, sign in with it, and set a password of at least 12 characters with upper and lower case letters and a digit. Marking the email verified is safe here because you typed the address yourself; it lets "Forgot your password?" reach it. Time-based one-time passwords (an authenticator app) can be turned on for the user; SMS isn't set up.
+
+The page keeps the sign-in for the browser tab only and signs in again after an hour, usually without asking while the login session lasts. Sign out from the page's header.
+
+## Write a Brief in the chat
+
+Open `AppUrl` on a phone or a laptop, describe the trip and send. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
+
+Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the page shows an error and the message can be sent again. Message text is never logged.
 
 The schedules start as soon as the deploy finishes. With no running Brief, every run does nothing and makes no outside calls.
 
@@ -149,7 +178,7 @@ The Alerts job runs `Engine.send_alerts()` every 10 minutes: an email as soon as
 | Context key | What it is |
 |---|---|
 | `plannerEmail` | Where alerts go. Without it the stack has no Alerts job and no SES identity, and `synth` warns. |
-| `appUrl` | The chat's base URL, used in each email's link. Without it the link is relative, and `synth` warns. |
+| `appUrl` | The chat's base URL, used in each email's link. Defaults to the chat page's CloudFront URL (the `AppUrl` output); set it only for another address. |
 | `senderEmail` | The From address. Empty (the default) means the Planner's own address. |
 | `manageSenderIdentity` | `true` (default): the stack creates the sender's SES email identity. `false`: you verified it (or its domain) in SES yourself. |
 | `sendAlertsEveryMinutes` | How often the Alerts job runs (default 10). A new Proposal is emailed within this long of being built. |
@@ -195,4 +224,8 @@ To check the scheduled path too, invoke it with `--payload '{}'`: the result lis
 ## Pausing and removing
 
 - Pause the schedules without deleting anything: disable the EventBridge rules in the console, or stop the Briefs with the admin command line.
-- `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles and the SES sender identity (when the stack created it). The table is kept (its removal policy is Retain), and so are the secrets, which the stack never owned.
+- `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles, the SES sender identity (when the stack created it), the chat API, the page's bucket and its CloudFront distribution. The table and the Cognito user pool are kept (their removal policy is Retain), and so are the secrets, which the stack never owned. The login domain is removed with the stack, so a later deploy makes a new, empty user pool with the same login URL: make the Planner's user again, and delete the old pool by hand.
+
+## Running the chat page locally
+
+`cd web && npm run dev` serves the page at `http://localhost:5173`. Copy `web/config.example.json` to `web/public/config.json` (it's git-ignored) and fill it from the outputs (`ChatApiUrl`, `LoginUrl`, `UserPoolClientId`), and deploy once with `-c devUrl=http://localhost:5173` so the login and the API accept that origin. Remove `devUrl` again afterwards.
