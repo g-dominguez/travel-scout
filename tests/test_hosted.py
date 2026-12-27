@@ -15,6 +15,7 @@ from travel_scout.admin import run
 from travel_scout.dynamodb import DynamoDbStorage, create_table
 from travel_scout.engine import NO_TRANSFER_PARTNERS
 from travel_scout.hosted import SecretUnavailable, SecretValue, hosted_engine
+from travel_scout.ses import MailerError
 
 EXAMPLES = Path(__file__).parent.parent / "docs" / "examples"
 MADE_UP_KEY = "made-up-key-not-real"
@@ -118,6 +119,16 @@ def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeyp
     monkeypatch.setenv("TRAVEL_SCOUT_TABLE", "travel-scout-test")
     monkeypatch.setenv("SEATS_AERO_SECRET_NAME", "travel-scout/seats-aero-api-key")
     monkeypatch.setenv("FIRECRAWL_SECRET_NAME", "travel-scout/firecrawl-api-key")
+    monkeypatch.setenv("TRAVEL_SCOUT_BUDGET_NAME", "travel-scout-monthly-cap")
+    boto3.client("budgets", region_name="us-east-1").create_budget(
+        AccountId="123456789012",
+        Budget={
+            "BudgetName": "travel-scout-monthly-cap",
+            "BudgetLimit": {"Amount": "25", "Unit": "USD"},
+            "TimeUnit": "MONTHLY",
+            "BudgetType": "COST",
+        },
+    )
     monkeypatch.setattr(handlers, "_engine", None)
 
     assert handlers.pick_searches({}, None) == {
@@ -127,3 +138,70 @@ def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeyp
     }
     assert handlers.run_searches({}, None)["briefs"] == {}
     assert handlers.build_proposals({}, None)["warnings"] == [NO_TRANSFER_PARTNERS]
+
+
+def hosted_env(monkeypatch, **extra) -> None:
+    create_table(boto3.client("dynamodb"), "travel-scout-test")
+    monkeypatch.setenv("TRAVEL_SCOUT_TABLE", "travel-scout-test")
+    monkeypatch.setenv("SEATS_AERO_SECRET_NAME", "travel-scout/seats-aero-api-key")
+    monkeypatch.setenv("FIRECRAWL_SECRET_NAME", "travel-scout/firecrawl-api-key")
+    for name, value in extra.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(handlers, "_engine", None)
+
+
+def ses_sent_messages() -> list:
+    """What moto's in-process SES accepted. Nothing leaves the machine."""
+    from moto.core import DEFAULT_ACCOUNT_ID
+    from moto.ses.models import ses_backends
+
+    return ses_backends[DEFAULT_ACCOUNT_ID]["us-east-1"].sent_messages
+
+
+def test_the_alerts_job_sends_nothing_with_no_running_brief(aws, monkeypatch):
+    hosted_env(monkeypatch, TRAVEL_SCOUT_PLANNER_EMAIL="planner@example.com")
+
+    assert handlers.send_alerts({}, None) == {"job": "send_alerts", "briefs": {}, "warnings": []}
+    assert ses_sent_messages() == []
+
+
+def test_the_alerts_job_sends_one_test_email_through_ses_when_asked(aws, monkeypatch):
+    hosted_env(
+        monkeypatch,
+        TRAVEL_SCOUT_PLANNER_EMAIL="planner@example.com",
+        TRAVEL_SCOUT_SENDER_EMAIL="scout@example.com",
+        TRAVEL_SCOUT_APP_URL="https://scout.example.com",
+    )
+    boto3.client("sesv2").create_email_identity(EmailIdentity="scout@example.com")
+
+    result = handlers.send_alerts({"test_email": True}, None)
+
+    assert result["job"] == "send_alerts"
+    assert result["test_email"] == "sent to the Planner"
+    [message] = ses_sent_messages()
+    assert message.source == "scout@example.com"
+    assert message.destinations["ToAddresses"] == ["planner@example.com"]
+    assert "https://scout.example.com" in message.body
+
+
+def test_the_alerts_job_fails_loudly_when_ses_refuses(aws, monkeypatch):
+    # No SES identity for the sender, so SES rejects the send.
+    hosted_env(
+        monkeypatch,
+        TRAVEL_SCOUT_PLANNER_EMAIL="planner@example.com",
+        TRAVEL_SCOUT_SENDER_EMAIL="scout@example.com",
+    )
+
+    with pytest.raises(MailerError, match="MessageRejected"):
+        handlers.send_alerts({"test_email": True}, None)
+
+
+def test_without_a_readable_budget_the_jobs_that_cost_money_pause_and_say_why(
+    aws, monkeypatch
+):
+    hosted_env(monkeypatch, TRAVEL_SCOUT_BUDGET_NAME="travel-scout-no-such-budget")
+
+    [warning] = handlers.pick_searches({}, None)["warnings"]
+
+    assert "travel-scout-no-such-budget" in warning
+    assert "paused" in warning

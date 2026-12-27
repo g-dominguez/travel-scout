@@ -2,8 +2,12 @@
 and returns a short summary for the logs. No secret is ever in a summary.
 
 - `pick_searches`: once a day, the model picks each running Brief's searches
+  (skipped at the spend cap, which shows in the warnings)
 - `run_searches`: through the day, searches within the call budget
-- `build_proposals`: rebuilds each running Brief's Proposals
+- `build_proposals`: rebuilds each running Brief's Proposals (skipped at the
+  spend cap)
+- `send_alerts`: emails instant alerts and weekly summaries; invoked with
+  `{"test_email": true}` it sends one test email to the Planner instead
 """
 
 import logging
@@ -36,7 +40,7 @@ def pick_searches(event, context) -> dict:
             if picks is None
             else {"picked": len(picks.searches), "refused": len(picks.rejected)}
         )
-    return _done("pick_searches", summary)
+    return _done("pick_searches", summary, warnings=_spend(e))
 
 
 def run_searches(event, context) -> dict:
@@ -59,7 +63,24 @@ def build_proposals(event, context) -> dict:
         brief_id: {"proposals": len(e.proposals(brief_id))}
         for brief_id in e.running_brief_ids()
     }
-    return _done("build_proposals", summary, warnings=e.warnings())
+    return _done("build_proposals", summary, warnings=_spend(e) + e.warnings())
+
+
+def _spend(e: Engine) -> list[str]:
+    """The spend cap warning, if the cap is reached or the spend unreadable."""
+    warning = e.spend_warning()
+    return [warning] if warning else []
+
+
+def send_alerts(event, context) -> dict:
+    e = engine()
+    if isinstance(event, dict) and event.get("test_email") is True:
+        e.send_test_email()
+        result = _done("send_alerts", {})
+        result["test_email"] = "sent to the Planner"
+        return result
+    summary = {brief_id: {"emails": n} for brief_id, n in e.send_alerts().items()}
+    return _done("send_alerts", summary)
 
 
 def _done(job: str, summary: dict, warnings: list[str] = ()) -> dict:

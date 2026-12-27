@@ -11,8 +11,8 @@ Uses Firecrawl's v2 API:
   source, so the model reads the results and gives an estimate in USD,
   which is marked as one and keeps the links it came from.
 
-Every call's credits are added to `credits_used`, so the spend cap can count
-them. The API key is read on every call, never kept, and never put in a
+Every call's credits are added to `credits_used` and passed to `on_credits`,
+so the spend cap can keep and count them. The API key is read on every call, never kept, and never put in a
 message.
 """
 
@@ -50,10 +50,12 @@ class FirecrawlPositioningPrices:
         *,
         model: Model,
         urlopen=urllib.request.urlopen,
+        on_credits: Callable[[int], None] = lambda credits: None,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._urlopen = urlopen
+        self._on_credits = on_credits
         self.credits_used = 0
 
     def flight_fares(
@@ -130,7 +132,7 @@ class FirecrawlPositioningPrices:
                 "limit": SEARCH_RESULTS,
             },
         )
-        self.credits_used += int(response.get("creditsUsed") or 0)
+        self._spent(response.get("creditsUsed"))
         hits = [
             hit
             for hit in ((response.get("data") or {}).get("web") or [])
@@ -146,6 +148,12 @@ class FirecrawlPositioningPrices:
             ) from None
         return _read_estimate(reply, [hit["url"] for hit in hits])
 
+    def _spent(self, credits) -> None:
+        credits = int(credits or 0)
+        self.credits_used += credits
+        if credits:
+            self._on_credits(credits)
+
     def _run(self, provider: str, capability: str, options: dict) -> dict:
         """Run one Alexandria capability and return its data."""
         response = self._post(
@@ -156,7 +164,7 @@ class FirecrawlPositioningPrices:
         if not isinstance(results, list) or not results:
             raise PositioningPriceError(f"Firecrawl sent no result from {provider}.")
         [result] = results[:1]
-        self.credits_used += int(result.get("creditsCost") or 0)
+        self._spent(result.get("creditsCost"))
         if result.get("error"):
             error = result["error"]
             code = error.get("code") if isinstance(error, dict) else error

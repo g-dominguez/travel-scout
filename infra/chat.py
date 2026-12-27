@@ -139,7 +139,7 @@ class WebApp(Construct):
 
 def add_chat(stack, *, settings, web: WebApp, code, environment: dict) -> None:
     """The login, the chat API and the page's files, added to the stack."""
-    web_dist = Path(settings.web_dist)
+    web_dist = Path(settings.web_dist) if settings.web_dist else WEB_DIST
     if not (web_dist / "index.html").exists():
         raise FileNotFoundError(
             f"The chat page isn't built ({web_dist}). Run `npm --prefix web ci` and "

@@ -5,6 +5,7 @@ It holds no state of its own between calls; everything lives in Storage.
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta, timezone
+from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.brief import Brief, BriefHistory, EndReason, InvalidBrief
@@ -33,6 +34,8 @@ from travel_scout.ports import (
     AwardSource,
     AwardSourceError,
     Clock,
+    Email,
+    FoundSeats,
     Mailer,
     Model,
     ModelError,
@@ -41,6 +44,7 @@ from travel_scout.ports import (
     SearchPicks,
     SearchRecord,
     SpendMeter,
+    SpendMeterError,
     Storage,
 )
 from travel_scout.positioning import (
@@ -66,6 +70,10 @@ NO_TRANSFER_PARTNERS = (
 DAILY_CALLS = 600
 """seats.aero calls a day for all Briefs together. The day resets at midnight UTC."""
 
+MONTHLY_SPEND_CAP_USD = Decimal(25)
+"""Bedrock, AWS and Firecrawl together, per calendar month. At the cap the
+Engine stops search picks and Proposal building; searches keep running."""
+
 
 @dataclass(frozen=True)
 class CallShare:
@@ -88,9 +96,11 @@ class Engine:
         spend_meter: SpendMeter,
         planner_email: str,
         app_url: str,
+        spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
-        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`."""
+        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
+        `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`)."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -100,6 +110,7 @@ class Engine:
         self._spend_meter = spend_meter
         self._planner_email = planner_email
         self._app_url = app_url.rstrip("/")
+        self._spend_cap_usd = spend_cap_usd
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -159,7 +170,7 @@ class Engine:
                 seats = self._award_source.search(search)
             except AwardSourceError:
                 # An outage says nothing about availability: keep the last
-                # seats found and record the call as failed.
+                # seats this search found and record the call as failed.
                 self._storage.record_search(
                     SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
                 )
@@ -173,11 +184,20 @@ class Engine:
                     seats_found=len(seats),
                 )
             )
-            self._storage.save_award_seats(brief_id, seats)
+            if seats:
+                self._storage.save_found_seats(
+                    brief_id, FoundSeats(search, at, tuple(seats))
+                )
+            else:
+                # No seats clears only this search's seats.
+                self._storage.drop_found_seats(brief_id, search)
 
     def pick_searches(self) -> None:
         """Once a day per running Brief: ask the model for the day's searches
-        and keep the picks code accepts."""
+        and keep the picks code accepts. Skipped at the spend cap; without
+        picks the runner searches each Brief's own route."""
+        if self.spend_cap_reached():
+            return
         today = self._today()
         for brief_id, brief in self._running_briefs():
             if self.todays_searches(brief_id) is not None:
@@ -202,6 +222,32 @@ class Engine:
                 reply, brief, day=today, calls_left=calls_left, programs=programs
             )
             self._storage.save_search_picks(brief_id, picks)
+
+    def spend_cap_reached(self) -> bool:
+        """Whether this month's spend has reached the cap. A spend that can't
+        be read counts as reached, so nothing that costs money runs blind."""
+        try:
+            return self._spend_meter.spent_this_month_usd() >= self._spend_cap_usd
+        except SpendMeterError:
+            return True
+
+    def spend_warning(self) -> str | None:
+        """What the Planner should know about the spend cap, if anything."""
+        try:
+            spent = self._spend_meter.spent_this_month_usd()
+        except SpendMeterError as e:
+            return (
+                f"This month's spend couldn't be read ({e}), so search picks "
+                "and Proposal building are paused until it can be. Award "
+                "searches keep running."
+            )
+        if spent < self._spend_cap_usd:
+            return None
+        return (
+            f"This month's spend has reached the ${self._spend_cap_usd:,.2f} cap, "
+            "so search picks and Proposal building are paused until next "
+            "month. Award searches keep running."
+        )
 
     def _reachable_programs(self, brief: Brief) -> frozenset[str]:
         """The Loyalty Programs any of the Brief's Booking Groups can reach."""
@@ -243,7 +289,8 @@ class Engine:
         self._storage.save_transfer_partners(partners)
 
     def warnings(self) -> list[str]:
-        """What the Planner should fix, such as a stale Transfer Partner list."""
+        """What the Planner should fix, such as a stale Transfer Partner list.
+        The spend cap has its own `spend_warning`."""
         partners = self._storage.transfer_partners()
         if partners is None:
             return [NO_TRANSFER_PARTNERS]
@@ -251,13 +298,16 @@ class Engine:
         return [warning] if warning else []
 
     def build_proposals(self) -> None:
-        """Rebuild each running Brief's ranked Proposals from its latest seats.
-        Without a Transfer Partner list no seat is bookable, so none are built."""
+        """Rebuild each running Brief's ranked Proposals from its current seats.
+        Without a Transfer Partner list no seat is bookable, so none are built.
+        Skipped at the spend cap: the last Proposals built stay as they are."""
+        if self.spend_cap_reached():
+            return
         partners = self._storage.transfer_partners()
         if partners is None:
             return
         for brief_id, brief in self._running_briefs():
-            seats = self._storage.award_seats(brief_id)
+            seats = self._current_seats(brief_id, brief)
             inputs = (brief, seats, partners)
             if self._storage.build_inputs(brief_id) == inputs:
                 continue  # nothing changed: no model call, no prices
@@ -270,6 +320,32 @@ class Engine:
             if model_answered:
                 # Otherwise the next build asks the model again.
                 self._storage.save_build_inputs(brief_id, inputs)
+
+    def _current_seats(self, brief_id: str, brief: Brief) -> list[AwardSeat]:
+        """What each of the Brief's searches last found, together, in a fixed
+        order. A flight more than one search found is taken from the latest.
+
+        Only seats leaving between today (UTC) and the Brief's last day, and
+        not before "leave no earlier than", count. A search whose whole date
+        range falls outside those days is forgotten, so its seats don't
+        linger once the flights have left or the Brief's dates move."""
+        first = max(self._today(), brief.leave_no_earlier_than)
+        last = _last_day(brief)
+        seats: dict[tuple, AwardSeat] = {}
+        newest_first = sorted(
+            self._storage.found_seats(brief_id), key=lambda f: f.at, reverse=True
+        )
+        for found in newest_first:
+            if found.search.last_date < first or found.search.first_date > last:
+                self._storage.drop_found_seats(brief_id, found.search)
+                continue
+            from_this_search: dict[tuple, AwardSeat] = {}
+            for seat in found.seats:
+                key = _flight_seat(seat)
+                if key not in seats and first <= seat.departs_on <= last:
+                    from_this_search[key] = seat
+            seats |= from_this_search
+        return sorted(seats.values(), key=_flight_seat)
 
     def _positioning(
         self,
@@ -343,10 +419,11 @@ class Engine:
         )
         return seats
 
-    def send_alerts(self) -> None:
+    def send_alerts(self) -> dict[str, int]:
         """Email the Planner about each running Brief's Proposals that are new
         or worth a repeat, and send its weekly summary when one is due.
-        Ended Briefs get neither."""
+        Ended Briefs get neither. Returns how many emails each running Brief got."""
+        sent = {}
         for brief_id, brief in self._running_briefs():
             decision = decide_alerts(
                 brief,
@@ -360,6 +437,22 @@ class Engine:
                 self._mailer.send(email)
             # Saved only once sent, so a failed send is decided again next time.
             self._storage.save_alert_history(brief_id, decision.history)
+            sent[brief_id] = len(decision.emails)
+        return sent
+
+    def send_test_email(self) -> None:
+        """One email to the Planner, to check that mail gets through."""
+        self._mailer.send(
+            Email(
+                to=self._planner_email,
+                subject="Travel Scout test email",
+                body=(
+                    "This is a test from Travel Scout. If it arrived, alerts and "
+                    "weekly summaries will too.\n\n"
+                    f"Travel Scout: {self._app_url or '(no app URL set yet)'}\n"
+                ),
+            )
+        )
 
     def thread_link(self, brief_id: str) -> str:
         """Where the Brief's chat thread is."""
@@ -568,3 +661,16 @@ class Engine:
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _flight_seat(seat: AwardSeat) -> tuple:
+    """Which flight, cabin and program a seat is, whatever search found it."""
+    return (
+        seat.departs_on,
+        seat.origin,
+        seat.destination,
+        seat.departs_at or "",
+        seat.flight_numbers or "",
+        seat.cabin.value,
+        seat.program,
+    )

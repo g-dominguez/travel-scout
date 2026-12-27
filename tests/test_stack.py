@@ -4,8 +4,9 @@ import json
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Match, Template
+from aws_cdk.assertions import Annotations, Match, Template
 
+import chat
 from stack import Settings, TravelScoutStack
 
 ACCOUNT, REGION = "111111111111", "us-east-1"
@@ -13,16 +14,23 @@ ACCOUNT, REGION = "111111111111", "us-east-1"
 PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-sonnet-5-5"
 
 
-@pytest.fixture(scope="module")
-def template(tmp_path_factory) -> Template:
-    # A stand-in for the built chat page, so the tests don't need a build.
+@pytest.fixture(scope="module", autouse=True)
+def built_page(tmp_path_factory):
+    """A stand-in for the built chat page, so no test here needs `npm run build`."""
     web_dist = tmp_path_factory.mktemp("web-dist")
     (web_dist / "index.html").write_text("<!doctype html><title>test</title>")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chat, "WEB_DIST", web_dist)
+        yield web_dist
+
+
+@pytest.fixture(scope="module")
+def template() -> Template:
     app = cdk.App()
     stack = TravelScoutStack(
         app,
         "TravelScout",
-        settings=Settings(web_dist=str(web_dist)),
+        settings=Settings(),
         env=cdk.Environment(account=ACCOUNT, region=REGION),
     )
     return Template.from_stack(stack)
@@ -121,7 +129,15 @@ def test_every_job_reaches_the_table_only_through_the_adapters_calls(template):
         table_actions = {
             a for a in actions(role_statements(template, job)) if a.startswith("dynamodb:")
         }
-        assert table_actions == {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"}
+        adapter_calls = {
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:Query",
+        }
+        # Only Build Proposals spends Firecrawl credits, added with UpdateItem.
+        extra = {"dynamodb:UpdateItem"} if job == "BuildProposals" else set()
+        assert table_actions == adapter_calls | extra
 
 
 def test_each_job_reads_only_the_secrets_it_needs(template):
@@ -219,11 +235,11 @@ def test_the_chat_lambda_reads_the_table_and_the_model_but_no_secret(template):
         {"Handler": "travel_scout.chat_api.handler", "Timeout": 29},
     )
     statements = role_statements(template, "Chat")
-    assert {a for a in actions(statements) if a.startswith("dynamodb:")} == {
-        "dynamodb:GetItem",
-        "dynamodb:PutItem",
-        "dynamodb:Query",
+    table = {a for a in actions(statements) if a.startswith("dynamodb:")}
+    jobs = {
+        a for a in actions(role_statements(template, "RunSearches")) if a.startswith("dynamodb:")
     }
+    assert table == jobs  # the same calls the DynamoDB adapter makes
     assert "bedrock:InvokeModel" in actions(statements)
     assert "secretsmanager:GetSecretValue" not in actions(statements)
 
@@ -263,3 +279,233 @@ def test_synth_refuses_when_the_chat_page_isnt_built(tmp_path):
             settings=Settings(web_dist=str(tmp_path)),
             env=cdk.Environment(account=ACCOUNT, region=REGION),
         )
+# --- Email (issue #13) ------------------------------------------------------
+
+PLANNER = "planner@example.com"
+SENDER = "scout@example.com"
+
+
+def stack_template(settings: Settings) -> Template:
+    stack = TravelScoutStack(
+        cdk.App(),
+        "TravelScout",
+        settings=settings,
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+    )
+    return Template.from_stack(stack)
+
+
+@pytest.fixture(scope="module")
+def emailing() -> Template:
+    return stack_template(
+        Settings(planner_email=PLANNER, sender_email=SENDER, app_url="https://scout.example.com")
+    )
+
+
+def ses_statements(template: Template, job: str) -> list[dict]:
+    return [
+        s
+        for s in role_statements(template, job)
+        if any(a.startswith("ses:") for a in actions([s]))
+    ]
+
+
+def test_with_no_planner_email_the_stack_has_no_email_job_or_identity(template):
+    template.resource_count_is("AWS::SES::EmailIdentity", 0)
+    functions = template.find_resources(
+        "AWS::Lambda::Function",
+        {"Properties": {"Handler": "travel_scout.handlers.send_alerts"}},
+    )
+    assert functions == {}
+
+
+def test_the_alerts_job_mails_the_planner_from_the_sender_with_thread_links(emailing):
+    emailing.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "travel_scout.handlers.send_alerts",
+            "Runtime": "python3.13",
+            "ReservedConcurrentExecutions": 1,
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "TRAVEL_SCOUT_PLANNER_EMAIL": PLANNER,
+                        "TRAVEL_SCOUT_SENDER_EMAIL": SENDER,
+                        "TRAVEL_SCOUT_APP_URL": "https://scout.example.com",
+                        "TRAVEL_SCOUT_TABLE": Match.any_value(),
+                    }
+                )
+            },
+        },
+    )
+
+
+def test_the_alerts_job_runs_every_ten_minutes(emailing):
+    emailing.has_resource_properties(
+        "AWS::Events::Rule", {"ScheduleExpression": "rate(10 minutes)"}
+    )
+
+
+def test_the_sender_is_an_ses_email_identity_in_the_stack(emailing):
+    emailing.resource_count_is("AWS::SES::EmailIdentity", 1)
+    emailing.has_resource_properties("AWS::SES::EmailIdentity", {"EmailIdentity": SENDER})
+
+
+def test_the_sender_defaults_to_the_planner(template):
+    t = stack_template(Settings(planner_email=PLANNER))
+    t.has_resource_properties("AWS::SES::EmailIdentity", {"EmailIdentity": PLANNER})
+
+
+def test_an_identity_verified_outside_the_stack_is_left_alone():
+    t = stack_template(Settings(planner_email=PLANNER, manage_sender_identity=False))
+    t.resource_count_is("AWS::SES::EmailIdentity", 0)
+    assert ses_statements(t, "SendAlerts")
+
+
+def test_only_the_alerts_job_can_send_and_only_from_the_sender(emailing):
+    for job in ("PickSearches", "RunSearches", "BuildProposals"):
+        assert ses_statements(emailing, job) == []
+    [statement] = ses_statements(emailing, "SendAlerts")
+    assert actions([statement]) == {"ses:SendEmail"}
+    assert ":ses:us-east-1:111111111111:identity/*" in json.dumps(statement["Resource"])
+    assert statement["Condition"] == {
+        "StringEquals": {"ses:FromAddress": SENDER, "ses:ApiVersion": "2"}
+    }
+
+
+def test_the_alerts_job_reads_no_secret_and_calls_no_model(emailing):
+    statements = role_statements(emailing, "SendAlerts")
+    assert not any(a.startswith(("secretsmanager:", "bedrock:")) for a in actions(statements))
+    table_actions = {a for a in actions(statements) if a.startswith("dynamodb:")}
+    assert table_actions == {
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:Query",
+    }
+
+
+def test_only_the_alerts_job_knows_the_sender(emailing):
+    functions = emailing.find_resources("AWS::Lambda::Function")
+    with_sender = [
+        f["Properties"]["Handler"]
+        for f in functions.values()
+        if "TRAVEL_SCOUT_SENDER_EMAIL"
+        in f["Properties"].get("Environment", {}).get("Variables", {})
+    ]
+    assert with_sender == ["travel_scout.handlers.send_alerts"]
+
+
+def test_email_settings_use_hyphens_not_em_dashes(emailing):
+    assert "\u2014" not in json.dumps(emailing.to_json())
+
+
+# --- Spend cap (issue #12) -----------------------------------------------------
+
+
+def stack_with(**settings) -> Template:
+    app = cdk.App()
+    stack = TravelScoutStack(
+        app,
+        "TravelScout",
+        settings=Settings(**settings),
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+    )
+    return Template.from_stack(stack)
+
+
+@pytest.fixture(scope="module")
+def with_email() -> Template:
+    return stack_with(planner_email="planner@example.com")
+
+
+def test_a_monthly_25_dollar_cost_budget_emails_the_planner_at_80_percent(with_email):
+    with_email.resource_count_is("AWS::Budgets::Budget", 1)
+    with_email.has_resource_properties(
+        "AWS::Budgets::Budget",
+        {
+            "Budget": {
+                "BudgetName": "travel-scout-monthly-cap",
+                "BudgetType": "COST",
+                "TimeUnit": "MONTHLY",
+                "BudgetLimit": {"Amount": 25, "Unit": "USD"},
+                "CostTypes": {"IncludeCredit": False, "IncludeRefund": False},
+            },
+            "NotificationsWithSubscribers": [
+                {
+                    "Notification": {
+                        "NotificationType": "ACTUAL",
+                        "ComparisonOperator": "GREATER_THAN",
+                        "Threshold": 80,
+                        "ThresholdType": "PERCENTAGE",
+                    },
+                    "Subscribers": [
+                        {"SubscriptionType": "EMAIL", "Address": "planner@example.com"}
+                    ],
+                }
+            ],
+        },
+    )
+
+
+def test_without_a_planner_email_the_budget_has_no_alarm_and_synth_warns():
+    app = cdk.App()
+    stack = TravelScoutStack(
+        app, "TravelScout", settings=Settings(),
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+    )
+    template = Template.from_stack(stack)
+
+    [budget] = template.find_resources("AWS::Budgets::Budget").values()
+    assert "NotificationsWithSubscribers" not in budget["Properties"]
+    warnings = Annotations.from_stack(stack).find_warning("*", Match.string_like_regexp("plannerEmail"))
+    assert warnings
+
+
+def test_the_cap_and_firecrawl_price_are_settings(with_email):
+    template = stack_with(monthly_spend_cap_usd="40", firecrawl_usd_per_credit="0.0008")
+
+    template.has_resource_properties(
+        "AWS::Budgets::Budget",
+        {"Budget": Match.object_like({"BudgetLimit": {"Amount": 40, "Unit": "USD"}})},
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "travel_scout.handlers.build_proposals",
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "TRAVEL_SCOUT_SPEND_CAP_USD": "40",
+                        "TRAVEL_SCOUT_FIRECRAWL_USD_PER_CREDIT": "0.0008",
+                        "TRAVEL_SCOUT_BUDGET_NAME": "travel-scout-monthly-cap",
+                        "TRAVEL_SCOUT_BUDGET_ACCOUNT": ACCOUNT,
+                    }
+                )
+            },
+        },
+    )
+
+
+def test_a_cap_that_is_not_a_dollar_amount_fails_synth():
+    with pytest.raises(ValueError, match="monthlySpendCapUsd"):
+        stack_with(monthly_spend_cap_usd="lots")
+
+
+def test_only_the_jobs_the_switch_stops_can_read_the_budget(with_email):
+    def budget_statements(job):
+        return [
+            s for s in role_statements(with_email, job)
+            if "budgets:ViewBudget" in actions([s])
+        ]
+
+    assert budget_statements("RunSearches") == []
+    for job in ("PickSearches", "BuildProposals"):
+        [statement] = budget_statements(job)
+        assert actions([statement]) == {"budgets:ViewBudget"}
+        assert "budget/travel-scout-monthly-cap" in json.dumps(statement["Resource"])
+    assert not any(
+        a.startswith("budgets:") and a != "budgets:ViewBudget"
+        for job in ("PickSearches", "RunSearches", "BuildProposals")
+        for a in actions(role_statements(with_email, job))
+    )

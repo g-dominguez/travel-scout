@@ -125,3 +125,23 @@ def test_a_brief_that_has_ended_gets_no_alerts_or_summaries():
     setup.clock.advance(timedelta(days=7))
 
     assert setup.a_round() == []
+
+
+def test_send_alerts_says_how_many_emails_each_running_brief_got():
+    setup = Setup()
+    setup.engine.run_due_searches()
+    setup.engine.build_proposals()
+
+    assert setup.engine.send_alerts() == {setup.brief_id: 1}
+    assert setup.engine.send_alerts() == {setup.brief_id: 0}
+
+
+def test_a_test_email_goes_to_the_planner_with_the_apps_link():
+    setup = Setup()
+
+    setup.engine.send_test_email()
+
+    [email] = setup.mailer.sent
+    assert email.to == PLANNER
+    assert email.subject == "Travel Scout test email"
+    assert APP in email.body

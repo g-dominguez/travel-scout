@@ -13,11 +13,13 @@ from travel_scout.ports import (
     AwardSourceError,
     Email,
     Fare,
+    FoundSeats,
     PositioningPriceError,
     ModelError,
     Price,
     SearchPicks,
     SearchRecord,
+    SpendMeterError,
 )
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
@@ -139,17 +141,36 @@ class FakeClock:
 
 
 class FakeSpendMeter:
+    """Reports `spent_usd`. Set `failing` to fail the way an unreadable
+    budget would."""
+
     def __init__(self, spent_usd: Decimal = Decimal(0)) -> None:
         self.spent_usd = spent_usd
+        self.failing = False
 
     def spent_this_month_usd(self) -> Decimal:
+        if self.failing:
+            raise SpendMeterError("made-up outage")
         return self.spent_usd
+
+
+class InMemoryFirecrawlCredits:
+    """Firecrawl credits kept per month in a dictionary."""
+
+    def __init__(self) -> None:
+        self._by_month: dict[str, int] = {}
+
+    def add(self, month: str, credits: int) -> None:
+        self._by_month[month] = self._by_month.get(month, 0) + credits
+
+    def used(self, month: str) -> int:
+        return self._by_month.get(month, 0)
 
 
 class InMemoryStorage:
     def __init__(self) -> None:
         self._briefs: dict[str, BriefHistory] = {}
-        self._seats: dict[str, list[AwardSeat]] = {}
+        self._found: dict[str, dict[AwardSearch, FoundSeats]] = {}
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
@@ -173,11 +194,14 @@ class InMemoryStorage:
     def brief_ids(self) -> list[str]:
         return list(self._briefs)
 
-    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
-        self._seats[brief_id] = list(seats)
+    def save_found_seats(self, brief_id: str, found: FoundSeats) -> None:
+        self._found.setdefault(brief_id, {})[found.search] = found
 
-    def award_seats(self, brief_id: str) -> list[AwardSeat]:
-        return list(self._seats.get(brief_id, []))
+    def drop_found_seats(self, brief_id: str, search: AwardSearch) -> None:
+        self._found.get(brief_id, {}).pop(search, None)
+
+    def found_seats(self, brief_id: str) -> list[FoundSeats]:
+        return list(self._found.get(brief_id, {}).values())
 
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None:
         self._proposals[brief_id] = list(proposals)

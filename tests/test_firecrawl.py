@@ -204,6 +204,24 @@ def test_credits_used_are_counted_for_the_spend_cap():
     assert prices.credits_used == 5 + 5 + 2
 
 
+def test_each_calls_credits_are_reported_as_they_are_spent_so_they_can_be_kept():
+    urlopen = FakeUrlopen(
+        fixture("google_flights_jfk_lax.json"), fixture("search_trains.json")
+    )
+    model = FakeModel([json.dumps(
+        {"usd_per_seat": 95, "sources": ["https://example.test/rail-guide"]})])
+    reported = []
+    prices = FirecrawlPositioningPrices(
+        api_key=lambda: MADE_UP_KEY, model=model, urlopen=urlopen,
+        on_credits=reported.append,
+    )
+
+    prices.flight_fares("JFK", "LAX", date(2027, 7, 18), 6)
+    prices.train_estimate("Nice", "Rome")
+
+    assert reported == [5, 2]
+
+
 # --- Failures and the key ------------------------------------------------------
 
 
