@@ -1,0 +1,130 @@
+"""In-memory fakes for every port, for tests and local runs. No network."""
+
+from collections import deque
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from travel_scout.brief import BriefHistory
+from travel_scout.ports import AwardSearch, AwardSeat, Email, Price
+from travel_scout.proposal import Proposal
+
+
+class FakeAwardSource:
+    """Answers searches from a fixed list of made-up seats. Records each search."""
+
+    def __init__(self, seats: list[AwardSeat] | None = None) -> None:
+        self._seats = list(seats or [])
+        self.searches: list[AwardSearch] = []
+
+    def search(self, search: AwardSearch) -> list[AwardSeat]:
+        self.searches.append(search)
+        return [
+            seat
+            for seat in self._seats
+            if seat.origin == search.origin
+            and seat.destination == search.destination
+            and search.first_date <= seat.departs_on <= search.last_date
+        ]
+
+
+class FakePositioningPrices:
+    """Prices from dictionaries keyed by the call's arguments. Missing means None."""
+
+    def __init__(
+        self,
+        fares: dict[tuple, Price] | None = None,
+        stays: dict[tuple, Price] | None = None,
+        trains: dict[tuple, Price] | None = None,
+    ) -> None:
+        self._fares = fares or {}
+        self._stays = stays or {}
+        self._trains = trains or {}
+
+    def flight_fare(self, origin, destination, on) -> Price | None:
+        return self._fares.get((origin, destination, on))
+
+    def stay(self, city, check_in, nights) -> Price | None:
+        return self._stays.get((city, check_in, nights))
+
+    def train_estimate(self, origin, destination) -> Price | None:
+        return self._trains.get((origin, destination))
+
+
+class FakeModel:
+    """Replies with scripted answers in order. Records each prompt."""
+
+    def __init__(self, replies: list[str] | None = None) -> None:
+        self._replies = deque(replies or [])
+        self.prompts: list[str] = []
+
+    def respond(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        if not self._replies:
+            raise AssertionError("FakeModel has no reply left for this prompt")
+        return self._replies.popleft()
+
+
+class FakeMailer:
+    """Keeps sent emails in `sent` instead of sending them."""
+
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+class FakeClock:
+    """A clock that stays put until advanced."""
+
+    def __init__(self, now: datetime) -> None:
+        if now.tzinfo is None:
+            raise ValueError("FakeClock needs a timezone-aware time")
+        self._now = now
+
+    def now(self) -> datetime:
+        return self._now
+
+    def advance(self, by: timedelta) -> None:
+        self._now += by
+
+
+class FakeSpendMeter:
+    def __init__(self, spent_usd: Decimal = Decimal(0)) -> None:
+        self.spent_usd = spent_usd
+
+    def spent_this_month_usd(self) -> Decimal:
+        return self.spent_usd
+
+
+class InMemoryStorage:
+    def __init__(self) -> None:
+        self._briefs: dict[str, BriefHistory] = {}
+        self._seats: dict[str, list[AwardSeat]] = {}
+        self._proposals: dict[str, list[Proposal]] = {}
+
+    def add_brief(self, history: BriefHistory) -> str:
+        brief_id = f"brief-{len(self._briefs) + 1}"
+        self._briefs[brief_id] = history
+        return brief_id
+
+    def brief(self, brief_id: str) -> BriefHistory:
+        return self._briefs[brief_id]
+
+    def save_brief(self, brief_id: str, history: BriefHistory) -> None:
+        self._briefs[brief_id] = history
+
+    def brief_ids(self) -> list[str]:
+        return list(self._briefs)
+
+    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
+        self._seats[brief_id] = list(seats)
+
+    def award_seats(self, brief_id: str) -> list[AwardSeat]:
+        return list(self._seats.get(brief_id, []))
+
+    def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None:
+        self._proposals[brief_id] = list(proposals)
+
+    def proposals(self, brief_id: str) -> list[Proposal]:
+        return list(self._proposals.get(brief_id, []))
