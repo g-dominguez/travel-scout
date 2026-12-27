@@ -1,0 +1,90 @@
+# Plan: Build Travel Scout v1
+
+**Goal:** v1 as described in `PROJECT_SUMMARY.md`, passing the 2-week side-by-side with the monitor on the Europe 2027 return.
+
+**Approach:** one stage at a time. Move on only when the "Done when" line is true. Each finished stage gets a short "Write-up:" under it.
+
+- **Logic first:** rules you can state up front (Brief limits, Proposal building, dropping options that are beaten on both points and cash, repeat alerts, call budget) are built test-first.
+- **Infrastructure after:** infrastructure and configuration are built first, then tested, and the deploy is verified.
+- **Local before hosted:** the engine runs locally against fixtures before anything is hosted, so the hard part is proven before the UI is built.
+
+## Stages
+
+### 0. Set up and check facts
+- [ ] `git init`, add `CLAUDE.md` pointing to the summary, glossary, ADRs and this plan.
+- [ ] Recheck seats.aero limits and terms (last checked 2026-12-26).
+- [ ] Find which web search tool Claude on Bedrock can use for Positioning estimates, and what it costs. Add an ADR if the choice is hard to reverse.
+- [ ] Decide how `award-search-mcp`'s search code is shared (package or vendored copy).
+- [ ] Build the Transfer Partner list for Chase, Amex and Capital One, and check whether the monitor's `american` and `alaska` searches are reachable.
+- [ ] In `seats-aero-monitor`, turn off the GitHub cron backup (ask in that repo first, per its CLAUDE.md).
+
+**Done when:** every item has an answer written under it, and the Transfer Partner list has a "last checked" date.
+
+### 1. The Brief
+- [ ] A Brief with every required and optional field from the summary, including Booking Groups, Acceptable Cabins, a Points Limit per cabin, Stretches and Reach at both ends.
+- [ ] Validation that rejects a Brief code can't check (a missing limit, an empty Booking Group, "arrive by" before "leave no earlier than").
+- [ ] Versions: changing a Brief creates a new version that needs approval.
+
+**Done when:** tests pass for the Europe Brief (6 Travelers, mixed Acceptable Cabins) and a solo Brief, and invalid Briefs fail with a clear reason.
+
+### 2. Search and the call budget
+- [ ] One shared interface for award sources. seats.aero is the first source.
+- [ ] A search list runner that splits 600 calls a day between running Briefs and never goes over.
+- [ ] A record of every search and its result, so nothing is repeated without reason.
+
+**Done when:** tests show the runner stopping at its budget, splitting it between two Briefs, and treating "the call failed" differently from "no seats". No network calls in tests.
+
+### 3. Building Proposals
+- [ ] Combine flights into Proposals: every Booking Group on the same flights, in an Acceptable Cabin, through a program its cards transfer to, within the Points Limit or its Stretch.
+- [ ] Seats left against seats needed.
+- [ ] Drop Proposals beaten on both points and cash. Sort the rest by points.
+- [ ] "Or" lines for cheaper Acceptable Cabins, "stretched" and "separate tickets" labels, the minimum layover, and Cash Limit status.
+- [ ] The "copy for the group" text.
+
+**Done when:** tests cover a 6 × 1 and a 3 × 2 split, a group whose cards reach no program with seats, a sold-out cabin, and a Proposal beaten on both points and cash.
+
+### 4. Planning (first agent step)
+- [ ] The daily Plan step: given a Brief, the search record and the budget, choose the day's searches within the Reach.
+- [ ] Runs locally against the Europe Brief with recorded responses.
+
+**Done when:** on the Europe Brief, the plan covers the monitor's two searches plus other airports and dates within the Reach, and stays within budget. Several runs are compared in an eval.
+
+### 5. Positioning
+- [ ] Positioning on both ends: an award search for flights first, then a web-search cash estimate with source links, labeled as estimates.
+- [ ] Extra nights counted and priced.
+- [ ] Only for Proposals that make the list, so the model isn't called when nothing changed.
+
+**Done when:** a Rome → NYC Proposal shows Nice → Rome travel, extra nights, and NYC → LAX, each part with its cost and source.
+
+### 6. AWS
+- [ ] CDK stack: storage, scheduled Plan and Search, a single-user login, email.
+- [ ] $25-a-month budget with an 80% alarm, and a switch at 100% that stops agent steps while searches keep running.
+
+**Done when:** a deployed run completes Plan → Search → Proposals on a Brief, and the spending switch is shown to work in a test.
+
+### 7. Chat and the grill
+- [ ] One thread per Brief: prompt, follow-up questions, Brief card, Approve.
+- [ ] The grill asks for every missing required field, including each Booking Group's Acceptable Cabins and cards.
+- [ ] Questions from the agent when it hits a Stretch, appearing in the thread, plus Booked and Stop.
+- [ ] Works on a phone.
+
+**Done when:** the Europe prompt from the grilling session produces an approved Brief through the chat, and a vague prompt ("a good deal") gets a follow-up question instead of a guess.
+
+### 8. Alerts and summaries
+- [ ] An instant email when a Proposal makes the list, with a link to the thread.
+- [ ] A weekly summary, even when nothing is new.
+- [ ] No repeat alerts unless the price drops, seats run low, or a flight disappears and comes back.
+- [ ] Seat recheck when a Proposal is opened, if the budget allows.
+
+**Done when:** tests cover each repeat-alert rule, and a real test email arrives.
+
+### 9. Side-by-side trial
+- [ ] Run the Europe Brief next to the monitor for 2 weeks.
+- [ ] Run a second, very different Brief at the same time.
+- [ ] Compare what each found.
+
+**Done when:** Travel Scout found everything the monitor found plus at least one bookable Proposal it couldn't, and the second Brief needed no code changes. Then retire the monitor.
+
+## Backlog
+
+Nothing yet.

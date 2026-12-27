@@ -1,0 +1,8 @@
+.env
+.env.*
+__pycache__/
+.venv/
+node_modules/
+cdk.out/
+.DS_Store
+CLAUDE.local.md
