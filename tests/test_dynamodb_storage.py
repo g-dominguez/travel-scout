@@ -20,6 +20,7 @@ from travel_scout.brief import (
     EndReason,
     PointsLimit,
 )
+from travel_scout.dynamodb import DynamoDbStorage, create_table
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
     FakeAwardSource,
@@ -29,14 +30,16 @@ from travel_scout.fakes import (
     FakePositioningPrices,
     FakeSpendMeter,
 )
-from travel_scout.dynamodb import DynamoDbStorage, create_table
 from travel_scout.money import Money
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
+    Fare,
     Outcome,
+    Price,
     SearchPicks,
     SearchRecord,
+    Storage,
 )
 from travel_scout.proposal import CheaperCabin, GroupChoice, Proposal, SeatCount
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
@@ -343,3 +346,68 @@ def solo_amex_economy_brief():
         arrive_by=date(2027, 7, 19),
         points_limits={Cabin.ECONOMY: PointsLimit(35_000)},
     )
+
+
+def test_build_inputs_are_none_until_saved_then_compare_equal(client):
+    partners = TransferPartnerList(
+        (TransferPartner(CardProgram.AMEX, "aeroplan"),), date(2027, 1, 15)
+    )
+    inputs = (europe_brief(), [made_up_seat()], partners)
+    assert storage(client).build_inputs("b1") is None
+
+    storage(client).save_build_inputs("b1", inputs)
+
+    assert storage(client).build_inputs("b1") == inputs
+    assert storage(client).build_inputs("b1") != (europe_brief(), [], partners)
+
+
+def test_saved_positioning_prices_come_back_with_when_they_were_saved(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    fares_key = ("flight_fares", "JFK", "LAX", "2027-07-18", 6)
+    fares = [
+        Fare(
+            Price(Decimal("1234.50"), "https://example.com/fare"),
+            departs_at="2027-07-18T19:30:00",
+            arrives_at="2027-07-18T22:45:00",
+            flight_numbers="XX300",
+        )
+    ]
+    stay_key = ("stay", "FCO", "2027-07-16", 1, 6)
+    train_key = ("train_estimate", "NCE", "FCO")
+    train = Price(
+        Decimal("80"),
+        "https://example.com/a",
+        is_estimate=True,
+        other_sources=("https://example.com/b",),
+    )
+    assert storage(client).positioning_price(fares_key) is None
+
+    storage(client).save_positioning_price(fares_key, fares, noon)
+    storage(client).save_positioning_price(stay_key, None, noon)
+    storage(client).save_positioning_price(train_key, train, noon)
+
+    assert storage(client).positioning_price(fares_key) == (fares, noon)
+    assert storage(client).positioning_price(stay_key) == (None, noon)
+    assert storage(client).positioning_price(train_key) == (train, noon)
+
+
+def test_the_adapter_has_every_storage_port_method():
+    port = {name for name in vars(Storage) if not name.startswith("_")}
+
+    assert port <= set(dir(DynamoDbStorage))
+
+
+def test_one_storage_sees_searches_another_recorded_after_its_first_read(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    first = SearchRecord("b1", made_up_search(), noon, Outcome.NO_SEATS)
+    second = SearchRecord(
+        "b1", made_up_search(), noon + timedelta(minutes=2), Outcome.SEATS, 2
+    )
+    reader = storage(client)
+    reader.record_search(first)
+    assert reader.search_records() == [first]
+
+    storage(client).record_search(second)
+
+    assert reader.search_records() == [first, second]
+    assert reader.search_records() == [first, second]

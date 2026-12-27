@@ -78,6 +78,8 @@ def decode(kind, data):
         if len(args) == 2 and args[1] is Ellipsis:
             return tuple(decode(args[0], item) for item in data)
         return tuple(decode(a, item) for a, item in zip(args, data, strict=True))
+    if origin is list:
+        return [decode(args[0], item) for item in data]
     if origin is frozenset:
         return frozenset(decode(args[0], item) for item in data)
     if origin in (Mapping, dict):

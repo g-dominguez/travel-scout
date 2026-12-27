@@ -3,7 +3,7 @@ Lambda's environment. The CDK stack (`infra/`) sets every variable below.
 
 - TRAVEL_SCOUT_TABLE: the DynamoDB table
 - SEATS_AERO_SECRET_NAME: the Secrets Manager secret holding the seats.aero key
-- FIRECRAWL_SECRET_NAME: the same for the Firecrawl key (no adapter uses it yet)
+- FIRECRAWL_SECRET_NAME: the same for the Firecrawl key
 - TRAVEL_SCOUT_MODEL_ID: the Bedrock model (see `travel_scout.bedrock`)
 - TRAVEL_SCOUT_PLANNER_EMAIL, TRAVEL_SCOUT_APP_URL: where alerts go and the
   chat's base URL (alerts aren't sent from AWS yet)
@@ -16,10 +16,11 @@ import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from travel_scout.bedrock import BedrockModel
-from travel_scout.dynamodb import DynamoDbStorage
+from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
+from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import Engine
-from travel_scout.ports import Email, Price
+from travel_scout.firecrawl import FirecrawlPositioningPrices
+from travel_scout.ports import Email
 from travel_scout.seats_aero import SeatsAeroAwardSource
 
 SEATS_AERO_SECRET_VARIABLE = "SEATS_AERO_SECRET_NAME"
@@ -87,19 +88,6 @@ class SystemClock:
         return datetime.now(UTC)
 
 
-class NoPositioningPricesYet:
-    """Stands in until the Firecrawl adapter exists (Stage 5). Finds nothing."""
-
-    def flight_fare(self, origin, destination, on) -> Price | None:
-        return None
-
-    def stay(self, city, check_in, nights) -> Price | None:
-        return None
-
-    def train_estimate(self, origin, destination) -> Price | None:
-        return None
-
-
 class NoMailerYet:
     """Stands in until email is wired up (issue #13). Refuses to send, so no
     alert history is saved as if one went out."""
@@ -117,15 +105,18 @@ class NoSpendMeterYet:
 
 def hosted_engine(environ=os.environ) -> Engine:
     """The Engine with its hosted adapters. Nothing is called until it runs."""
+    model = BedrockModel(model_id=environ.get(MODEL_ID_VARIABLE))
     return Engine(
         award_source=SeatsAeroAwardSource(
             api_key=SecretValue(environ[SEATS_AERO_SECRET_VARIABLE])
         ),
-        positioning_prices=NoPositioningPricesYet(),
-        model=BedrockModel(),
+        positioning_prices=FirecrawlPositioningPrices(
+            api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]), model=model
+        ),
+        model=model,
         mailer=NoMailerYet(),
         clock=SystemClock(),
-        storage=DynamoDbStorage(),
+        storage=DynamoDbStorage(table_name=environ[TABLE_VARIABLE]),
         spend_meter=NoSpendMeterYet(),
         planner_email=environ.get(PLANNER_EMAIL_VARIABLE, ""),
         app_url=environ.get(APP_URL_VARIABLE, ""),

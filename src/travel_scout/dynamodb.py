@@ -7,6 +7,10 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
 - `BRIEF#{id}` / `SEATS`, `PROPOSALS`, `SEARCH_PICKS`, `ALERT_HISTORY`: the
   Brief's latest of each, replaced on save
 - `TRANSFER_PARTNERS` / `LIST`: the Planner's Transfer Partner list
+- `BRIEF#{id}` / `BUILD_INPUTS`: what its Proposals were last built from
+- `POSITIONING_PRICE` / the lookup's key as JSON: a saved Positioning price
+  and when it was saved. `expires_at` (epoch seconds) lets DynamoDB's TTL
+  remove it once no lookup would reuse it.
 - `SEARCH_RECORD` / `{UTC time}#{random}`: one search, never changed, so a
   query in sort-key order gives the record oldest first
 
@@ -18,12 +22,12 @@ import json
 import os
 import uuid
 import zlib
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from travel_scout.alerts import AlertHistory
-from travel_scout.brief import BriefHistory
+from travel_scout.brief import Brief, BriefHistory
 from travel_scout.codec import decode, encode
-from travel_scout.ports import AwardSeat, SearchPicks, SearchRecord
+from travel_scout.ports import AwardSeat, Fare, Price, SearchPicks, SearchRecord
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
 
@@ -34,6 +38,14 @@ SORT_KEY = "sk"
 _BRIEFS = "BRIEF"
 _SEARCH_RECORDS = "SEARCH_RECORD"
 _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
+_POSITIONING_PRICES = "POSITIONING_PRICE"
+TTL_ATTRIBUTE = "expires_at"
+
+POSITIONING_PRICES_KEPT = timedelta(days=8)
+"""Longer than any saved price is reused (train estimates, 7 days)."""
+
+BuildInputs = tuple[Brief, list[AwardSeat], TransferPartnerList]
+"""What the Engine compares to decide whether a Brief's Proposals need a rebuild."""
 
 
 def create_table(client, table_name: str) -> None:
@@ -57,6 +69,10 @@ class DynamoDbStorage:
     def __init__(self, *, table_name: str | None = None, client=None) -> None:
         self._table = table_name or os.environ[TABLE_VARIABLE]
         self._client = client
+        # The search record only grows, in sort-key order, so after the first
+        # read only newer records are read. Keeps a warm Lambda's reads small.
+        self._records: list[SearchRecord] = []
+        self._last_record_key: str | None = None
 
     # --- Briefs -------------------------------------------------------------
 
@@ -108,6 +124,37 @@ class DynamoDbStorage:
         found = self._get(_of(brief_id), "ALERT_HISTORY", AlertHistory)
         return AlertHistory() if found is None else found
 
+    def save_build_inputs(self, brief_id: str, inputs: BuildInputs) -> None:
+        brief, seats, partners = inputs
+        self._put(_of(brief_id), "BUILD_INPUTS", (brief, list(seats), partners))
+
+    def build_inputs(self, brief_id: str) -> BuildInputs | None:
+        return self._get(_of(brief_id), "BUILD_INPUTS", BuildInputs)
+
+    # --- Saved Positioning prices ----------------------------------------------
+
+    def save_positioning_price(
+        self, key: tuple, value: list[Fare] | Price | None, saved_at: datetime
+    ) -> None:
+        expires = saved_at + POSITIONING_PRICES_KEPT
+        self._put(
+            _POSITIONING_PRICES,
+            _key_text(key),
+            (value, saved_at),
+            expires_at=int(expires.timestamp()),
+        )
+
+    def positioning_price(
+        self, key: tuple
+    ) -> tuple[list[Fare] | Price | None, datetime] | None:
+        item = self._get_item(_POSITIONING_PRICES, _key_text(key))
+        if item is None:
+            return None
+        value, saved_at = _unpack_json(item)
+        # Flight lookups find a list of fares; the others one price or none.
+        kind = list[Fare] if key[0] == "flight_fares" else Price | None
+        return decode(kind, value), decode(datetime, saved_at)
+
     # --- The search record -----------------------------------------------------
 
     def record_search(self, record: SearchRecord) -> None:
@@ -115,7 +162,17 @@ class DynamoDbStorage:
         self._put(_SEARCH_RECORDS, f"{at}#{uuid.uuid4().hex[:8]}", record)
 
     def search_records(self) -> list[SearchRecord]:
-        return [_unpack(SearchRecord, item) for item in self._query(_SEARCH_RECORDS)]
+        if self._last_record_key is None:
+            items = self._query(_SEARCH_RECORDS)
+        else:
+            items = self._query(
+                _SEARCH_RECORDS,
+                after=self._last_record_key,
+            )
+        for item in items:
+            self._records.append(_unpack(SearchRecord, item))
+            self._last_record_key = item[SORT_KEY]["S"]
+        return list(self._records)
 
     # --- The Planner's Transfer Partner list ---------------------------------
 
@@ -127,18 +184,22 @@ class DynamoDbStorage:
 
     # --- Items ----------------------------------------------------------------
 
-    def _put(self, pk: str, sk: str, value) -> None:
-        self._dynamodb().put_item(
-            TableName=self._table,
-            Item={
-                PARTITION_KEY: {"S": pk},
-                SORT_KEY: {"S": sk},
-                "data": {"B": _pack(value)},
-            },
-        )
+    def _put(self, pk: str, sk: str, value, expires_at: int | None = None) -> None:
+        item = {
+            PARTITION_KEY: {"S": pk},
+            SORT_KEY: {"S": sk},
+            "data": {"B": _pack(encode(value))},
+        }
+        if expires_at is not None:
+            item[TTL_ATTRIBUTE] = {"N": str(expires_at)}
+        self._dynamodb().put_item(TableName=self._table, Item=item)
 
     def _get(self, pk: str, sk: str, kind):
-        item = (
+        item = self._get_item(pk, sk)
+        return None if item is None else _unpack(kind, item)
+
+    def _get_item(self, pk: str, sk: str) -> dict | None:
+        return (
             self._dynamodb()
             .get_item(
                 TableName=self._table,
@@ -147,15 +208,20 @@ class DynamoDbStorage:
             )
             .get("Item")
         )
-        return None if item is None else _unpack(kind, item)
 
-    def _query(self, pk: str, **extra):
-        """Every item in the partition, in sort-key order, page by page."""
+    def _query(self, pk: str, after: str | None = None, **extra):
+        """Every item in the partition, in sort-key order, page by page. With
+        `after`, only items whose sort key comes after it."""
+        condition = f"{PARTITION_KEY} = :pk"
+        values = {":pk": {"S": pk}}
+        if after is not None:
+            condition += f" AND {SORT_KEY} > :after"
+            values[":after"] = {"S": after}
         paginator = self._dynamodb().get_paginator("query")
         pages = paginator.paginate(
             TableName=self._table,
-            KeyConditionExpression=f"{PARTITION_KEY} = :pk",
-            ExpressionAttributeValues={":pk": {"S": pk}},
+            KeyConditionExpression=condition,
+            ExpressionAttributeValues=values,
             ConsistentRead=True,
             **extra,
         )
@@ -175,9 +241,21 @@ def _of(brief_id: str) -> str:
     return f"BRIEF#{brief_id}"
 
 
-def _pack(value) -> bytes:
-    return zlib.compress(json.dumps(encode(value), separators=(",", ":")).encode())
+def _pack(encoded) -> bytes:
+    return zlib.compress(json.dumps(encoded, separators=(",", ":")).encode())
 
 
 def _unpack(kind, item):
-    return decode(kind, json.loads(zlib.decompress(item["data"]["B"])))
+    return decode(kind, _unpack_json(item))
+
+
+def _unpack_json(item):
+    return json.loads(zlib.decompress(item["data"]["B"]))
+
+
+def _key_text(key: tuple) -> str:
+    """A lookup key as a sort key. Keys hold strings, numbers and dates."""
+    return json.dumps(
+        [k.isoformat() if isinstance(k, date) else k for k in key],
+        separators=(",", ":"),
+    )

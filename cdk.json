@@ -1,0 +1,19 @@
+{
+  "app": "uv run --group cdk python infra/app.py",
+  "watch": {
+    "include": ["infra/**", "src/**"]
+  },
+  "context": {
+    "seatsAeroSecretName": "travel-scout/seats-aero-api-key",
+    "firecrawlSecretName": "travel-scout/firecrawl-api-key",
+    "modelId": "us.anthropic.claude-sonnet-5-5",
+    "plannerEmail": "",
+    "appUrl": "",
+    "searchEveryMinutes": 2,
+    "buildProposalsEveryMinutes": 60,
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/core:checkSecretUsage": true,
+    "@aws-cdk/aws-iam:minimizePolicies": true,
+    "@aws-cdk/core:target-partitions": ["aws"]
+  }
+}

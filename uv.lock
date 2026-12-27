@@ -849,6 +849,7 @@ wheels = [
 name = "travel-scout"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["cdk", "dev"]
 dependencies = [
     { name = "boto3" },
 ]
