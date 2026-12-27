@@ -14,6 +14,7 @@ from travel_scout.ports import (
     AwardSource,
     AwardSourceError,
     Clock,
+    FoundSeats,
     Mailer,
     Model,
     ModelError,
@@ -140,7 +141,7 @@ class Engine:
                 seats = self._award_source.search(search)
             except AwardSourceError:
                 # An outage says nothing about availability: keep the last
-                # seats found and record the call as failed.
+                # seats this search found and record the call as failed.
                 self._storage.record_search(
                     SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
                 )
@@ -154,7 +155,13 @@ class Engine:
                     seats_found=len(seats),
                 )
             )
-            self._storage.save_award_seats(brief_id, seats)
+            if seats:
+                self._storage.save_found_seats(
+                    brief_id, FoundSeats(search, at, tuple(seats))
+                )
+            else:
+                # No seats clears only this search's seats.
+                self._storage.drop_found_seats(brief_id, search)
 
     def pick_searches(self) -> None:
         """Once a day per running Brief: ask the model for the day's searches
@@ -232,13 +239,13 @@ class Engine:
         return [warning] if warning else []
 
     def build_proposals(self) -> None:
-        """Rebuild each running Brief's ranked Proposals from its latest seats.
+        """Rebuild each running Brief's ranked Proposals from its current seats.
         Without a Transfer Partner list no seat is bookable, so none are built."""
         partners = self._storage.transfer_partners()
         if partners is None:
             return
         for brief_id, brief in self._running_briefs():
-            seats = self._storage.award_seats(brief_id)
+            seats = self._current_seats(brief_id, brief)
             inputs = (brief, seats, partners)
             if self._storage.build_inputs(brief_id) == inputs:
                 continue  # nothing changed: no model call, no prices
@@ -251,6 +258,32 @@ class Engine:
             if model_answered:
                 # Otherwise the next build asks the model again.
                 self._storage.save_build_inputs(brief_id, inputs)
+
+    def _current_seats(self, brief_id: str, brief: Brief) -> list[AwardSeat]:
+        """What each of the Brief's searches last found, together, in a fixed
+        order. A flight more than one search found is taken from the latest.
+
+        Only seats leaving between today (UTC) and the Brief's last day, and
+        not before "leave no earlier than", count. A search whose whole date
+        range falls outside those days is forgotten, so its seats don't
+        linger once the flights have left or the Brief's dates move."""
+        first = max(self._today(), brief.leave_no_earlier_than)
+        last = _last_day(brief)
+        seats: dict[tuple, AwardSeat] = {}
+        newest_first = sorted(
+            self._storage.found_seats(brief_id), key=lambda f: f.at, reverse=True
+        )
+        for found in newest_first:
+            if found.search.last_date < first or found.search.first_date > last:
+                self._storage.drop_found_seats(brief_id, found.search)
+                continue
+            from_this_search: dict[tuple, AwardSeat] = {}
+            for seat in found.seats:
+                key = _flight_seat(seat)
+                if key not in seats and first <= seat.departs_on <= last:
+                    from_this_search[key] = seat
+            seats |= from_this_search
+        return sorted(seats.values(), key=_flight_seat)
 
     def _positioning(
         self,
@@ -384,3 +417,16 @@ class Engine:
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _flight_seat(seat: AwardSeat) -> tuple:
+    """Which flight, cabin and program a seat is, whatever search found it."""
+    return (
+        seat.departs_on,
+        seat.origin,
+        seat.destination,
+        seat.departs_at or "",
+        seat.flight_numbers or "",
+        seat.cabin.value,
+        seat.program,
+    )

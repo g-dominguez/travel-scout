@@ -12,6 +12,7 @@ from travel_scout.ports import (
     AwardSourceError,
     Email,
     Fare,
+    FoundSeats,
     PositioningPriceError,
     ModelError,
     Price,
@@ -148,7 +149,7 @@ class FakeSpendMeter:
 class InMemoryStorage:
     def __init__(self) -> None:
         self._briefs: dict[str, BriefHistory] = {}
-        self._seats: dict[str, list[AwardSeat]] = {}
+        self._found: dict[str, dict[AwardSearch, FoundSeats]] = {}
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
@@ -171,11 +172,14 @@ class InMemoryStorage:
     def brief_ids(self) -> list[str]:
         return list(self._briefs)
 
-    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
-        self._seats[brief_id] = list(seats)
+    def save_found_seats(self, brief_id: str, found: FoundSeats) -> None:
+        self._found.setdefault(brief_id, {})[found.search] = found
 
-    def award_seats(self, brief_id: str) -> list[AwardSeat]:
-        return list(self._seats.get(brief_id, []))
+    def drop_found_seats(self, brief_id: str, search: AwardSearch) -> None:
+        self._found.get(brief_id, {}).pop(search, None)
+
+    def found_seats(self, brief_id: str) -> list[FoundSeats]:
+        return list(self._found.get(brief_id, {}).values())
 
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None:
         self._proposals[brief_id] = list(proposals)
