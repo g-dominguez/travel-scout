@@ -14,12 +14,15 @@ PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-so
 
 
 @pytest.fixture(scope="module")
-def template() -> Template:
+def template(tmp_path_factory) -> Template:
+    # A stand-in for the built chat page, so the tests don't need a build.
+    web_dist = tmp_path_factory.mktemp("web-dist")
+    (web_dist / "index.html").write_text("<!doctype html><title>test</title>")
     app = cdk.App()
     stack = TravelScoutStack(
         app,
         "TravelScout",
-        settings=Settings(),
+        settings=Settings(web_dist=str(web_dist)),
         env=cdk.Environment(account=ACCOUNT, region=REGION),
     )
     return Template.from_stack(stack)
@@ -155,3 +158,108 @@ def test_only_the_model_jobs_can_invoke_the_configured_model(template):
 
 def test_names_and_descriptions_use_hyphens_not_em_dashes(template):
     assert "\u2014" not in json.dumps(template.to_json())
+
+
+# --- The chat (issue #14) ---------------------------------------------------
+
+
+def only(template: Template, kind: str) -> dict:
+    [found] = template.find_resources(kind).values()
+    return found["Properties"]
+
+
+def test_the_login_is_for_one_planner_made_by_hand_with_no_self_sign_up(template):
+    pool = only(template, "AWS::Cognito::UserPool")
+    assert pool["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    assert pool["Policies"]["PasswordPolicy"]["MinimumLength"] >= 12
+
+
+def test_the_page_signs_in_with_the_code_grant_and_pkce_on_a_public_client(template):
+    client = only(template, "AWS::Cognito::UserPoolClient")
+    assert client.get("GenerateSecret", False) is False
+    assert client["AllowedOAuthFlows"] == ["code"]
+    assert client["AllowedOAuthFlowsUserPoolClient"] is True
+    assert set(client["AllowedOAuthScopes"]) == {"openid", "email"}
+    [callback] = client["CallbackURLs"]
+    assert "DomainName" in json.dumps(callback)  # the CloudFront page, not localhost
+    assert client["EnableTokenRevocation"] is True
+
+
+def test_every_chat_route_needs_a_signed_in_planners_access_token(template):
+    authorizer = only(template, "AWS::ApiGatewayV2::Authorizer")
+    assert authorizer["AuthorizerType"] == "JWT"
+    assert authorizer["IdentitySource"] == ["$request.header.Authorization"]
+    assert "cognito-idp" in json.dumps(authorizer["JwtConfiguration"]["Issuer"])
+    routes = template.find_resources("AWS::ApiGatewayV2::Route")
+    assert sorted(r["Properties"]["RouteKey"] for r in routes.values()) == [
+        "GET /briefs",
+        "GET /briefs/{briefId}",
+        "POST /briefs",
+        "POST /briefs/{briefId}/approve",
+        "POST /briefs/{briefId}/messages",
+    ]
+    for route in routes.values():
+        assert route["Properties"]["AuthorizationType"] == "JWT"
+        assert route["Properties"]["AuthorizationScopes"] == ["openid"]
+
+
+def test_the_chat_api_is_throttled_and_logged_and_answers_only_the_page(template):
+    stage = only(template, "AWS::ApiGatewayV2::Stage")
+    assert stage["StageName"] == "$default"
+    assert stage["DefaultRouteSettings"]["ThrottlingRateLimit"] == 5
+    assert "requestId" in stage["AccessLogSettings"]["Format"]
+    cors = only(template, "AWS::ApiGatewayV2::Api")["CorsConfiguration"]
+    [origin] = cors["AllowOrigins"]
+    assert "DomainName" in json.dumps(origin)
+
+
+def test_the_chat_lambda_reads_the_table_and_the_model_but_no_secret(template):
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {"Handler": "travel_scout.chat_api.handler", "Timeout": 29},
+    )
+    statements = role_statements(template, "Chat")
+    assert {a for a in actions(statements) if a.startswith("dynamodb:")} == {
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:Query",
+    }
+    assert "bedrock:InvokeModel" in actions(statements)
+    assert "secretsmanager:GetSecretValue" not in actions(statements)
+
+
+def test_the_page_is_served_from_a_private_bucket_through_cloudfront(template):
+    bucket = only(template, "AWS::S3::Bucket")
+    assert bucket["PublicAccessBlockConfiguration"] == {
+        "BlockPublicAcls": True,
+        "BlockPublicPolicy": True,
+        "IgnorePublicAcls": True,
+        "RestrictPublicBuckets": True,
+    }
+    template.resource_count_is("AWS::CloudFront::OriginAccessControl", 1)
+    config = only(template, "AWS::CloudFront::Distribution")["DistributionConfig"]
+    assert config["DefaultCacheBehavior"]["ViewerProtocolPolicy"] == "redirect-to-https"
+    assert {e["ErrorCode"] for e in config["CustomErrorResponses"]} == {403, 404}
+    headers = only(template, "AWS::CloudFront::ResponseHeadersPolicy")
+    security = headers["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"]
+    assert "frame-ancestors 'none'" in json.dumps(security["ContentSecurityPolicy"])
+
+
+def test_alert_links_point_at_the_chat_page_unless_an_app_url_is_set(template):
+    functions = template.find_resources("AWS::Lambda::Function")
+    [jobs] = [
+        f for f in functions.values()
+        if f["Properties"].get("Handler") == "travel_scout.handlers.run_searches"
+    ]
+    app_url = jobs["Properties"]["Environment"]["Variables"]["TRAVEL_SCOUT_APP_URL"]
+    assert "DomainName" in json.dumps(app_url)
+
+
+def test_synth_refuses_when_the_chat_page_isnt_built(tmp_path):
+    with pytest.raises(FileNotFoundError, match="npm --prefix web run build"):
+        TravelScoutStack(
+            cdk.App(),
+            "TravelScout",
+            settings=Settings(web_dist=str(tmp_path)),
+            env=cdk.Environment(account=ACCOUNT, region=REGION),
+        )

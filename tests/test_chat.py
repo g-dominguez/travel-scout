@@ -1,0 +1,457 @@
+"""The chat thread at the Engine seam: the Planner writes and approves a Brief
+the way the chat API calls the Engine, with a fake model replaying recorded,
+made-up replies. Code, not the model, decides what is still missing."""
+
+import json
+from datetime import datetime, timezone
+
+from travel_scout.chat import MessageKind
+from travel_scout.engine import Engine
+from travel_scout.fakes import (
+    FakeAwardSource,
+    FakeClock,
+    FakeMailer,
+    FakeModel,
+    FakePositioningPrices,
+    FakeSpendMeter,
+    InMemoryStorage,
+)
+from travel_scout.ports import ModelError
+
+from briefs import europe_brief
+
+NOW = datetime(2027, 2, 1, 12, tzinfo=timezone.utc)
+
+
+def make_engine(model: FakeModel, award_source: FakeAwardSource | None = None) -> Engine:
+    return Engine(
+        award_source=award_source or FakeAwardSource(),
+        positioning_prices=FakePositioningPrices(),
+        model=model,
+        mailer=FakeMailer(),
+        clock=FakeClock(NOW),
+        storage=InMemoryStorage(),
+        spend_meter=FakeSpendMeter(),
+        planner_email="planner@example.com",
+        app_url="https://travel-scout.example",
+    )
+
+
+def extracted(*values: dict, vague: tuple[dict, ...] = ()) -> str:
+    """A recorded extraction reply from the model."""
+    return json.dumps({"values": list(values), "vague": list(vague)})
+
+
+def asks(message) -> list[tuple[str, str]]:
+    return [(ask.field, ask.about) for ask in message.asks]
+
+
+def test_a_vague_prompt_gets_a_question_for_every_required_value_not_a_guess():
+    model = FakeModel(
+        [
+            extracted(vague=({"field": "points_limit", "words": "a good deal"},)),
+            "Happy to help. Who's flying, and how do they book together?",
+        ]
+    )
+    award_source = FakeAwardSource()
+    engine = make_engine(model, award_source)
+
+    thread_id = engine.start_thread(owner_id="planner-1", prompt="Find us a good deal")
+
+    thread = engine.thread(thread_id)
+    prompt, question = thread.messages
+    assert prompt.kind == MessageKind.PLANNER
+    assert prompt.text == "Find us a good deal"
+    assert question.kind == MessageKind.QUESTION
+    assert question.text == "Happy to help. Who's flying, and how do they book together?"
+    assert asks(question) == [
+        ("booking_groups", ""),
+        ("origin", ""),
+        ("leave_no_earlier_than", ""),
+        ("destination", ""),
+        ("arrive_by", ""),
+        ("cash_limit", ""),
+    ]
+    assert engine.running_brief_ids() == []
+    engine.run_due_searches()
+    assert award_source.searches == []
+
+
+def test_a_value_the_model_guesses_from_vague_words_is_refused_and_asked_for():
+    model = FakeModel(
+        [
+            extracted(
+                {"field": "cash_limit", "value": 2000, "quote": "a good deal"},
+                {"field": "origin", "value": "NCE", "quote": "from Paris"},
+                vague=({"field": "cash_limit", "words": "a good deal"},),
+            ),
+            "Where are you starting, and what cash total works?",
+        ]
+    )
+    engine = make_engine(model)
+
+    thread_id = engine.start_thread(
+        owner_id="planner-1", prompt="Nice to LA, a good deal please"
+    )
+
+    question = engine.thread(thread_id).messages[-1]
+    assert ("origin", "") in asks(question)
+    [cash] = [ask for ask in question.asks if ask.field == "cash_limit"]
+    assert cash.vague_words == "a good deal"
+
+
+class ScriptedModel(FakeModel):
+    """Replays replies in order; a ModelError in the list fails that call."""
+
+    def respond(self, prompt: str) -> str:
+        reply = super().respond(prompt)
+        if isinstance(reply, ModelError):
+            raise reply
+        return reply
+
+
+def test_when_the_model_cant_phrase_the_question_code_asks_in_its_own_words():
+    model = ScriptedModel(
+        [
+            extracted(
+                {"field": "booking_groups", "groups": [{"travelers": ["Gus"]}], "quote": "Just me, Gus"},
+                {"field": "origin", "value": "BOS", "quote": "Boston"},
+                {"field": "destination", "value": "HND", "quote": "Tokyo"},
+                {"field": "leave_no_earlier_than", "value": "2027-03-02", "quote": "March 2"},
+                {"field": "arrive_by", "value": "2027-03-04", "quote": "March 4"},
+                {"field": "card_programs", "travelers": ["Gus"], "value": ["Chase"], "quote": "Chase"},
+            ),
+            ModelError("made-up outage"),
+        ]
+    )
+    engine = make_engine(model)
+
+    thread_id = engine.start_thread(
+        owner_id="planner-1",
+        prompt="Just me, Gus, Boston to Tokyo, March 2 to March 4. I have Chase.",
+    )
+
+    question = engine.thread(thread_id).messages[-1]
+    assert asks(question) == [("acceptable_cabins", "Gus"), ("cash_limit", "")]
+    assert question.text == (
+        "A few things before I can write the Brief:\n"
+        "- Which cabins will Gus fly in, in order of preference?\n"
+        "- What's the most cash for all Travelers together, covering taxes, "
+        "fees and getting to and from the flights?"
+    )
+
+
+def test_when_the_model_cant_read_a_message_nothing_changes_and_the_planner_is_told():
+    model = ScriptedModel([ModelError("made-up outage"), "not JSON at all"])
+    engine = make_engine(model)
+
+    thread_id = engine.start_thread(owner_id="planner-1", prompt="From Nice")
+    engine.say(thread_id, "To LA")
+
+    kinds = [(m.kind, m.text) for m in engine.thread(thread_id).messages]
+    note = "Travel Scout couldn't read that just now. Please send it again."
+    assert kinds == [
+        (MessageKind.PLANNER, "From Nice"),
+        (MessageKind.NOTE, note),
+        (MessageKind.PLANNER, "To LA"),
+        (MessageKind.NOTE, note),
+    ]
+
+
+# The Europe prompt from the grilling session (PROJECT_SUMMARY.md), then the
+# Planner's answers. Names and values are the made-up ones in tests/briefs.py.
+EUROPE_PROMPT = (
+    "six of us, Nice to LA by July 19, premium economy, some will fly economy"
+)
+EUROPE_GROUPS = (
+    "Three couples. Ana & Ben have Chase and Amex and want premium economy, "
+    "economy is OK. Cleo & Dev have Capital One, premium economy only. "
+    "Eli & Fay have Amex and fly economy."
+)
+EUROPE_LIMITS = (
+    "We can leave Nice no earlier than July 17. Up to 60k points a seat in "
+    "premium economy, could stretch 10k; 35k in economy. $2,500 cash for "
+    "everyone, stretch $300. We could start from CDG, FCO or MXP (European "
+    "hubs reachable from Nice) and land at JFK, EWR or SFO (US hubs with a "
+    "same-day connection to LAX). No red-eyes."
+)
+
+
+def europe_replies() -> list[str]:
+    """Recorded, made-up model replies for the Europe thread, in call order."""
+    return [
+        extracted(
+            {"field": "origin", "value": "NCE", "quote": "Nice"},
+            {"field": "destination", "value": "LAX", "quote": "LA"},
+            {"field": "arrive_by", "value": "2027-07-19", "quote": "by July 19"},
+            vague=(
+                {"field": "acceptable_cabins", "words": "premium economy, some will fly economy"},
+            ),
+        ),
+        "Who are the six, how do they book together, and when can you leave Nice? "
+        "Also the most cash for everyone together?",
+        extracted(
+            {
+                "field": "booking_groups",
+                "groups": [
+                    {"travelers": ["Ana", "Ben"]},
+                    {"travelers": ["Cleo", "Dev"]},
+                    {"travelers": ["Eli", "Fay"]},
+                ],
+                "quote": "Three couples",
+            },
+            {"field": "card_programs", "travelers": ["Ana", "Ben"], "value": ["Chase", "Amex"], "quote": "Ana & Ben have Chase and Amex"},
+            {"field": "acceptable_cabins", "travelers": ["Ana", "Ben"], "value": ["premium economy", "economy"], "quote": "want premium economy, economy is OK"},
+            {"field": "card_programs", "travelers": ["Cleo"], "value": ["Capital One"], "quote": "Cleo & Dev have Capital One"},
+            {"field": "acceptable_cabins", "travelers": ["Dev"], "value": ["premium economy"], "quote": "premium economy only"},
+            {"field": "card_programs", "travelers": ["Eli", "Fay"], "value": ["Amex"], "quote": "Eli & Fay have Amex"},
+            {"field": "acceptable_cabins", "travelers": ["Eli", "Fay"], "value": ["economy"], "quote": "fly economy"},
+        ),
+        "Thanks. When can you leave, what are your points limits, and the cash total?",
+        extracted(
+            {"field": "leave_no_earlier_than", "value": "2027-07-17", "quote": "no earlier than July 17"},
+            {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k points a seat in premium economy"},
+            {"field": "points_stretch", "cabin": "premium economy", "value": 10000, "quote": "stretch 10k"},
+            {"field": "points_limit", "cabin": "economy", "value": 35000, "quote": "35k in economy"},
+            {"field": "cash_limit", "value": 2500, "quote": "$2,500 cash for everyone"},
+            {"field": "cash_stretch", "value": 300, "quote": "stretch $300"},
+            {"field": "origin_reach", "description": "European hubs reachable from Nice", "airports": ["CDG", "FCO", "MXP"], "quote": "start from CDG, FCO or MXP"},
+            {"field": "destination_reach", "description": "US hubs with a same-day connection to LAX", "airports": ["JFK", "EWR", "SFO"], "quote": "land at JFK, EWR or SFO"},
+            {"field": "preferences", "value": ["no red-eyes"], "quote": "No red-eyes"},
+        ),
+    ]
+
+
+def europe_thread(engine: Engine) -> str:
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=EUROPE_PROMPT)
+    engine.say(thread_id, EUROPE_GROUPS)
+    engine.say(thread_id, EUROPE_LIMITS)
+    return thread_id
+
+
+def test_the_grill_asks_each_booking_groups_cabins_and_cards_and_each_cabins_points_limit():
+    model = FakeModel(
+        [
+            extracted(
+                {"field": "booking_groups", "groups": [{"travelers": ["Ana", "Ben"]}, {"travelers": ["Cleo"]}], "quote": "Ana & Ben, and Cleo"},
+                {"field": "acceptable_cabins", "travelers": ["Cleo"], "value": ["business"], "quote": "Cleo flies business"},
+            ),
+            "Some questions.",
+        ]
+    )
+    engine = make_engine(model)
+
+    thread_id = engine.start_thread(
+        owner_id="planner-1", prompt="Ana & Ben, and Cleo. Cleo flies business."
+    )
+
+    assert asks(engine.thread(thread_id).messages[-1]) == [
+        ("origin", ""),
+        ("leave_no_earlier_than", ""),
+        ("destination", ""),
+        ("arrive_by", ""),
+        ("acceptable_cabins", "Ana & Ben"),
+        ("card_programs", "Ana & Ben"),
+        ("card_programs", "Cleo"),
+        ("points_limit", "business"),
+        ("cash_limit", ""),
+    ]
+
+
+def test_the_europe_prompt_reaches_an_approved_brief_through_the_chat():
+    engine = make_engine(FakeModel(europe_replies()))
+
+    thread_id = europe_thread(engine)
+
+    thread = engine.thread(thread_id)
+    first_question = thread.messages[1]
+    assert asks(first_question) == [
+        ("booking_groups", ""),
+        ("leave_no_earlier_than", ""),
+        ("cash_limit", ""),
+    ]
+    second_question = thread.messages[3]
+    assert asks(second_question) == [
+        ("leave_no_earlier_than", ""),
+        ("points_limit", "economy"),
+        ("points_limit", "premium economy"),
+        ("cash_limit", ""),
+    ]
+    card = thread.messages[-1]
+    assert card.kind == MessageKind.BRIEF_CARD
+    assert card.card.version == 1
+    assert thread.status.value == "waiting for approval"
+    assert engine.running_brief_ids() == []
+
+    engine.approve_thread(thread_id, version=1)
+
+    assert engine.running_brief_ids() == [thread_id]
+    assert engine.thread(thread_id).messages[-1].kind == MessageKind.APPROVED
+    assert engine.running_brief(thread_id) == europe_brief()
+
+
+def test_the_brief_card_shows_every_exact_value():
+    engine = make_engine(FakeModel(europe_replies()))
+
+    thread_id = europe_thread(engine)
+
+    card = engine.thread(thread_id).messages[-1].card
+    assert [(row.label, row.value) for row in card.rows] == [
+        ("Booking Group 1", "Ana & Ben; cards: Amex, Chase; cabins: premium economy, then economy"),
+        ("Booking Group 2", "Cleo & Dev; cards: Capital One; cabins: premium economy"),
+        ("Booking Group 3", "Eli & Fay; cards: Amex; cabins: economy"),
+        ("From", "NCE, leaving no earlier than 2027-07-17"),
+        ("To", "LAX, arriving by 2027-07-19"),
+        ("Points Limit, economy", "35,000 points per seat"),
+        ("Points Limit, premium economy", "60,000 points per seat (Stretch 10,000)"),
+        ("Cash Limit", "$2,500 for all Travelers (Stretch $300)"),
+        ("Reach at the start", "European hubs reachable from Nice: CDG, FCO, MXP"),
+        ("Reach at the destination", "US hubs with a same-day connection to LAX: EWR, JFK, SFO"),
+        ("Preferences", "no red-eyes"),
+    ]
+
+
+SOLO_PROMPT = (
+    "Just me, Gus, Boston to Tokyo, leaving March 4, arriving by March 6. "
+    "Chase points, business only, 90k a seat, $400 cash."
+)
+
+
+def solo_replies(arrive_by: str = "2027-03-06") -> list[str]:
+    """The model's reading of SOLO_PROMPT. Made up; `arrive_by` may differ from
+    the prompt's words to stand for a misreading code can't catch."""
+    return [
+        extracted(
+            {"field": "booking_groups", "groups": [{"travelers": ["Gus"]}], "quote": "Just me, Gus"},
+            {"field": "origin", "value": "BOS", "quote": "Boston"},
+            {"field": "destination", "value": "HND", "quote": "Tokyo"},
+            {"field": "leave_no_earlier_than", "value": "2027-03-04", "quote": "leaving March 4"},
+            {"field": "arrive_by", "value": arrive_by, "quote": "arriving by March 6"},
+            {"field": "card_programs", "travelers": "all", "value": ["Chase"], "quote": "Chase points"},
+            {"field": "acceptable_cabins", "travelers": "all", "value": ["business"], "quote": "business only"},
+            {"field": "points_limit", "cabin": "business", "value": 90000, "quote": "90k a seat"},
+            {"field": "cash_limit", "value": 400, "quote": "$400 cash"},
+        )
+    ]
+
+
+def test_approve_is_refused_with_the_briefs_own_reasons_and_nothing_runs():
+    engine = make_engine(FakeModel(solo_replies(arrive_by="2027-03-02")))
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=SOLO_PROMPT)
+
+    engine.approve_thread(thread_id, version=1)
+
+    refusal = engine.thread(thread_id).messages[-1]
+    assert refusal.kind == MessageKind.NOT_APPROVED
+    assert refusal.reasons == (
+        '"arrive by" (2027-03-02) is before "leave no earlier than" (2027-03-04)',
+    )
+    assert engine.running_brief_ids() == []
+    assert engine.thread(thread_id).status.value == "waiting for approval"
+
+
+def test_changing_an_approved_brief_is_a_new_version_that_runs_only_once_approved():
+    model = FakeModel(
+        europe_replies()
+        + [extracted({"field": "cash_limit", "value": 3000, "quote": "$3,000"})]
+    )
+    engine = make_engine(model)
+    thread_id = europe_thread(engine)
+    engine.approve_thread(thread_id, version=1)
+
+    engine.say(thread_id, "Make the cash limit $3,000")
+
+    thread = engine.thread(thread_id)
+    card = thread.messages[-1]
+    assert card.card.version == 2
+    assert ("Cash Limit", "$3,000 for all Travelers (Stretch $300)") in [
+        (row.label, row.value) for row in card.card.rows
+    ]
+    assert (thread.approved_version, thread.pending_version) == (1, 2)
+    assert engine.running_brief(thread_id).cash_limit.usd == 2_500
+
+    engine.approve_thread(thread_id, version=2)
+
+    assert engine.running_brief(thread_id).cash_limit.usd == 3_000
+    thread = engine.thread(thread_id)
+    assert (thread.approved_version, thread.pending_version) == (2, None)
+
+
+def test_only_the_latest_card_can_be_approved():
+    model = FakeModel(
+        europe_replies()
+        + [extracted({"field": "cash_limit", "value": 3000, "quote": "$3,000"})]
+    )
+    engine = make_engine(model)
+    thread_id = europe_thread(engine)
+    engine.say(thread_id, "Make the cash limit $3,000")
+
+    engine.approve_thread(thread_id, version=1)
+
+    assert engine.running_brief_ids() == []
+    assert engine.thread(thread_id).messages[-1].text == (
+        "Version 1 isn't the latest card. Approve the latest one."
+    )
+
+
+def test_a_message_that_changes_nothing_adds_no_version():
+    model = FakeModel(europe_replies() + [extracted()])
+    engine = make_engine(model)
+    thread_id = europe_thread(engine)
+
+    engine.say(thread_id, "Looks right")
+
+    thread = engine.thread(thread_id)
+    assert thread.messages[-1].kind == MessageKind.NOTE
+    assert thread.pending_version == 1
+
+
+def test_each_thread_shows_its_briefs_even_share_of_the_daily_call_budget():
+    engine = make_engine(FakeModel(europe_replies() + solo_replies()))
+    europe = europe_thread(engine)
+    solo = engine.start_thread(owner_id="planner-1", prompt=SOLO_PROMPT)
+
+    assert engine.thread(europe).calls_a_day == 0  # nothing runs before approval
+    engine.approve_thread(europe, version=1)
+    assert engine.thread(europe).calls_a_day == 600
+    engine.approve_thread(solo, version=1)
+    engine.run_due_searches()
+
+    for thread_id in (europe, solo):
+        thread = engine.thread(thread_id)
+        assert (thread.calls_a_day, thread.calls_used_today) == (300, 1)
+    assert engine.thread(solo).messages[-1].text == (
+        "Version 1 approved. Searches start on the next run, within this "
+        "Brief's share of 300 calls a day."
+    )
+
+
+def test_an_ended_brief_takes_no_more_changes():
+    model = FakeModel(europe_replies())
+    engine = make_engine(model)
+    thread_id = europe_thread(engine)
+    engine.approve_thread(thread_id, version=1)
+    engine.stop(thread_id)
+    calls_before = len(model.prompts)
+
+    engine.say(thread_id, "Make the cash limit $3,000")
+
+    thread = engine.thread(thread_id)
+    assert len(model.prompts) == calls_before
+    assert thread.status.value == "ended"
+    assert thread.calls_a_day == 0
+    assert thread.messages[-1].text == (
+        "This Brief has ended (stopped). Start a new thread for a new Brief."
+    )
+
+
+def test_the_planners_threads_come_newest_first_with_their_titles():
+    engine = make_engine(FakeModel(europe_replies() + solo_replies()))
+    europe = europe_thread(engine)
+    solo = engine.start_thread(owner_id="planner-1", prompt=SOLO_PROMPT)
+
+    assert [(t.thread_id, t.title) for t in engine.threads("planner-1")] == [
+        (solo, "BOS to HND by 2027-03-06"),
+        (europe, "NCE to LAX by 2027-07-19"),
+    ]
+    assert engine.threads("someone-else") == []

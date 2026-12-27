@@ -1,0 +1,521 @@
+"""The chat thread where the Planner writes a Brief: the prompt, follow-up
+questions only where needed, a Brief card of exact values, and Approve.
+
+The split of work is strict:
+
+- The model only reads the Planner's words into values (`extraction_prompt`)
+  and phrases the questions code chose (`question_prompt`).
+- Code decides what is still missing (`missing`), refuses any value the
+  Planner didn't actually give (`apply_extraction`), builds the Brief and its
+  card, and approval goes through the Brief's own validation.
+
+One thread per Brief: the thread's ID is the Brief's ID, so the alert link
+`{app_url}/briefs/{id}` opens it. A thread is a list of messages of a few
+kinds (`MessageKind`). Later kinds (Proposals, Stretch questions, Booked,
+Stop) are added as new kinds with their own optional fields on `Message`.
+"""
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
+from enum import Enum
+
+from travel_scout.brief import (
+    BookingGroup,
+    Brief,
+    Cabin,
+    CardProgram,
+    CashLimit,
+    PointsLimit,
+    Reach,
+)
+from travel_scout.codec import encode
+
+# --- The draft -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GroupDraft:
+    """A Booking Group as far as the Planner has said. None means not said yet."""
+
+    travelers: tuple[str, ...]
+    card_programs: frozenset[CardProgram] | None = None
+    acceptable_cabins: tuple[Cabin, ...] | None = None  # in order of preference
+
+    @property
+    def label(self) -> str:
+        return " & ".join(self.travelers)
+
+
+@dataclass(frozen=True)
+class BriefDraft:
+    """Every value the Planner has given so far. None means not given yet."""
+
+    booking_groups: tuple[GroupDraft, ...] = ()
+    origin: str | None = None
+    leave_no_earlier_than: date | None = None
+    destination: str | None = None
+    arrive_by: date | None = None
+    points_limits: Mapping[Cabin, int] = field(default_factory=dict)
+    points_stretches: Mapping[Cabin, int] = field(default_factory=dict)
+    cash_limit_usd: int | None = None
+    cash_stretch_usd: int = 0
+    arrive_by_stretch_days: int = 0
+    origin_reach: Reach | None = None
+    destination_reach: Reach | None = None
+    preferences: tuple[str, ...] = ()
+
+    @property
+    def accepted_cabins(self) -> list[Cabin]:
+        """Cabins some Booking Group accepts, in the Brief's cabin order."""
+        accepted = {
+            cabin for g in self.booking_groups for cabin in (g.acceptable_cabins or ())
+        }
+        return [cabin for cabin in Cabin if cabin in accepted]
+
+
+@dataclass(frozen=True)
+class Ask:
+    """One required value code found missing. `about` names the Booking Group
+    or cabin it is for; `vague_words` quotes what the Planner said instead."""
+
+    field: str
+    about: str = ""
+    vague_words: str = ""
+
+
+def missing(draft: BriefDraft) -> list[Ask]:
+    """Every required value not given yet, in the order the thread asks."""
+    found = []
+    if not draft.booking_groups:
+        found.append(Ask("booking_groups"))
+    for name in ("origin", "leave_no_earlier_than", "destination", "arrive_by"):
+        if getattr(draft, name) is None:
+            found.append(Ask(name))
+    for group in draft.booking_groups:
+        if not group.acceptable_cabins:
+            found.append(Ask("acceptable_cabins", group.label))
+        if not group.card_programs:
+            found.append(Ask("card_programs", group.label))
+    for cabin in draft.accepted_cabins:
+        if cabin not in draft.points_limits:
+            found.append(Ask("points_limit", cabin.value))
+    if draft.cash_limit_usd is None:
+        found.append(Ask("cash_limit"))
+    return found
+
+
+def brief_from(draft: BriefDraft, owner_id: str) -> Brief:
+    """The Brief a complete draft describes. Only call when nothing is missing."""
+    return Brief(
+        owner_id=owner_id,
+        booking_groups=tuple(
+            BookingGroup(
+                travelers=g.travelers,
+                card_programs=g.card_programs or frozenset(),
+                acceptable_cabins=g.acceptable_cabins or (),
+            )
+            for g in draft.booking_groups
+        ),
+        origin=draft.origin or "",
+        leave_no_earlier_than=draft.leave_no_earlier_than,
+        destination=draft.destination or "",
+        arrive_by=draft.arrive_by,
+        points_limits={
+            cabin: PointsLimit(points, stretch=draft.points_stretches.get(cabin, 0))
+            for cabin, points in sorted(
+                draft.points_limits.items(), key=lambda kv: list(Cabin).index(kv[0])
+            )
+        },
+        cash_limit=CashLimit(draft.cash_limit_usd, stretch_usd=draft.cash_stretch_usd),
+        arrive_by_stretch_days=draft.arrive_by_stretch_days,
+        origin_reach=draft.origin_reach,
+        destination_reach=draft.destination_reach,
+        preferences=draft.preferences,
+    )
+
+
+# --- Messages and the thread ----------------------------------------------
+
+
+class MessageKind(Enum):
+    PLANNER = "planner"  # what the Planner wrote
+    QUESTION = "question"  # Travel Scout asks for missing values
+    BRIEF_CARD = "brief card"  # exact values of one Brief version, to approve
+    APPROVED = "approved"  # a version was approved and runs
+    NOT_APPROVED = "not approved"  # approval refused, with reasons
+    NOTE = "note"  # anything else Travel Scout says
+
+
+@dataclass(frozen=True)
+class CardRow:
+    label: str
+    value: str
+
+
+@dataclass(frozen=True)
+class BriefCard:
+    """A Brief version's exact values, as the Planner approves them."""
+
+    version: int
+    rows: tuple[CardRow, ...]
+
+
+@dataclass(frozen=True)
+class Message:
+    kind: MessageKind
+    text: str
+    at: datetime
+    asks: tuple[Ask, ...] = ()  # QUESTION
+    card: BriefCard | None = None  # BRIEF_CARD
+    version: int | None = None  # APPROVED, NOT_APPROVED
+    reasons: tuple[str, ...] = ()  # NOT_APPROVED
+
+
+@dataclass(frozen=True)
+class Thread:
+    """One Brief's chat, as stored. `card_version` is the version of the
+    latest Brief card, or None before the first."""
+
+    owner_id: str
+    messages: tuple[Message, ...]
+    draft: BriefDraft = field(default_factory=BriefDraft)
+    card_version: int | None = None
+
+    def add(self, *messages: Message) -> "Thread":
+        return replace(self, messages=self.messages + messages)
+
+    @property
+    def last_question(self) -> Message | None:
+        for message in reversed(self.messages):
+            if message.kind == MessageKind.QUESTION:
+                return message
+        return None
+
+
+# --- The Brief card ---------------------------------------------------------
+
+
+def card_rows(brief: Brief) -> tuple[CardRow, ...]:
+    """Every value of the Brief, exactly, one row each."""
+    rows = []
+    for number, group in enumerate(brief.booking_groups, start=1):
+        cards = ", ".join(sorted(c.value for c in group.card_programs))
+        cabins = ", then ".join(c.value for c in group.acceptable_cabins)
+        rows.append(
+            CardRow(
+                f"Booking Group {number}",
+                f"{group.label}; cards: {cards}; cabins: {cabins}",
+            )
+        )
+    rows.append(
+        CardRow("From", f"{brief.origin}, leaving no earlier than {brief.leave_no_earlier_than}")
+    )
+    arrive = f"{brief.destination}, arriving by {brief.arrive_by}"
+    if brief.arrive_by_stretch_days:
+        arrive += f" (Stretch {brief.arrive_by_stretch_days} days)"
+    rows.append(CardRow("To", arrive))
+    for cabin, limit in brief.points_limits.items():
+        value = f"{limit.points:,} points per seat"
+        if limit.stretch:
+            value += f" (Stretch {limit.stretch:,})"
+        rows.append(CardRow(f"Points Limit, {cabin.value}", value))
+    cash = f"${brief.cash_limit.usd:,} for all Travelers"
+    if brief.cash_limit.stretch_usd:
+        cash += f" (Stretch ${brief.cash_limit.stretch_usd:,})"
+    rows.append(CardRow("Cash Limit", cash))
+    rows.append(CardRow("Reach at the start", _reach(brief.origin, brief.origin_reach)))
+    rows.append(
+        CardRow("Reach at the destination", _reach(brief.destination, brief.destination_reach))
+    )
+    rows.append(CardRow("Preferences", "; ".join(brief.preferences) or "none"))
+    return tuple(rows)
+
+
+def _reach(airport: str, reach: Reach | None) -> str:
+    if reach is None:
+        return f"none ({airport} only)"
+    return f"{reach.description}: {', '.join(sorted(reach.airports))}"
+
+
+# --- What the model is asked -------------------------------------------------
+
+FIELDS_HELP = """\
+Fields you may fill, one entry each in "values". Every entry needs "quote":
+the Planner's exact words in the new message that give the value.
+- {"field": "booking_groups", "groups": [{"travelers": ["Name", ...]}, ...]}
+  How the Travelers split into Booking Groups (people who book together with
+  their own points). Give the whole split; it replaces the current one.
+- {"field": "card_programs", "travelers": ["Name", ...] or "all",
+   "value": ["Chase" | "Amex" | "Capital One", ...]}
+  The card programs a Booking Group holds (name any of its Travelers).
+- {"field": "acceptable_cabins", "travelers": ["Name", ...] or "all",
+   "value": ["economy" | "premium economy" | "business" | "first", ...]}
+  Cabins the group will fly in, most preferred first.
+- {"field": "origin" | "destination", "value": "IATA airport code"}
+- {"field": "leave_no_earlier_than" | "arrive_by", "value": "YYYY-MM-DD"}
+- {"field": "arrive_by_stretch_days", "value": days}
+- {"field": "points_limit" | "points_stretch", "cabin": "<cabin>", "value": points per seat}
+- {"field": "cash_limit" | "cash_stretch", "value": US dollars for all Travelers}
+- {"field": "origin_reach" | "destination_reach", "description": "...",
+   "airports": ["IATA", ...]}  Other airports the award flight may start or end at.
+- {"field": "preferences", "value": ["...", ...]}  Order-only preferences,
+  such as "no red-eyes". Give the whole list; it replaces the current one."""
+
+
+def extraction_prompt(
+    draft: BriefDraft, last_question: str | None, text: str, today: date
+) -> str:
+    return "\n".join(
+        [
+            "You read a Planner's chat message into values for a one-way award "
+            "flight Brief. You never decide what is missing and never ask "
+            "anything; you only report values the Planner stated.",
+            "",
+            "Rules:",
+            "- Only values the new message states exactly. Never guess, "
+            "estimate or fill in a typical value.",
+            '- Vague words ("a good deal", "cheap", "soon", "not too many '
+            'points") are not values. List them under "vague" with the field '
+            "they were about, and give no value for that field.",
+            "- A value already in the current draft needs no entry unless the "
+            "message changes it.",
+            "",
+            FIELDS_HELP,
+            "",
+            f"Today: {today}",
+            f"Current draft: {json.dumps(encode(draft))}",
+            f"Travel Scout last asked: {last_question or '(nothing yet)'}",
+            f"New message from the Planner: {text}",
+            "",
+            "Reply with JSON only, in this form:",
+            '{"values": [...], "vague": [{"field": "...", "words": "..."}]}',
+        ]
+    )
+
+
+QUESTIONS = {
+    "booking_groups": "Who are the Travelers, and how do they split into "
+    "Booking Groups (who books together with their own points)?",
+    "origin": "Where does the trip start (city or airport)?",
+    "leave_no_earlier_than": "What's the earliest date you can leave?",
+    "destination": "Where does the trip end (city or airport)?",
+    "arrive_by": "What date do you need to arrive by?",
+    "acceptable_cabins": "Which cabins will {about} fly in, in order of preference?",
+    "card_programs": "Which card programs (Chase, Amex, Capital One) do {about} hold?",
+    "points_limit": "What's the most points per seat you'd pay in {about}?",
+    "cash_limit": "What's the most cash for all Travelers together, covering "
+    "taxes, fees and getting to and from the flights?",
+}
+
+
+def question_text(ask: Ask) -> str:
+    """The code's own wording for one ask."""
+    text = QUESTIONS[ask.field].format(about=ask.about)
+    if ask.vague_words:
+        text = f'You said "{ask.vague_words}". ' + text
+    return text
+
+
+def default_question(found: list[Ask]) -> str:
+    """The question message when the model doesn't phrase one."""
+    if len(found) == 1:
+        return question_text(found[0])
+    return "A few things before I can write the Brief:\n" + "\n".join(
+        f"- {question_text(ask)}" for ask in found
+    )
+
+
+def question_prompt(found: list[Ask], text: str) -> str:
+    return "\n".join(
+        [
+            "You are Travel Scout, helping a Planner write a Brief for an award "
+            "flight search. Ask the Planner, in one short friendly chat "
+            "message, exactly these questions and nothing else. Don't "
+            "suggest values or answers.",
+            "",
+            *[f"- {question_text(ask)}" for ask in found],
+            "",
+            f"The Planner just wrote: {text}",
+            "",
+            "Reply with the message text only.",
+        ]
+    )
+
+
+# --- Reading the model's reply ----------------------------------------------
+
+
+class UnreadableReply(ValueError):
+    """The model's reply wasn't the JSON asked for."""
+
+
+_NUMBER_WORDS = re.compile(
+    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|"
+    r"fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b"
+)
+_NUMERIC = {
+    "points_limit",
+    "points_stretch",
+    "cash_limit",
+    "cash_stretch",
+    "arrive_by_stretch_days",
+    "leave_no_earlier_than",
+    "arrive_by",
+}
+
+
+def read_extraction(reply: str) -> tuple[list[dict], list[dict]]:
+    """The values and vague words in the model's reply."""
+    start, end = reply.find("{"), reply.rfind("}")
+    try:
+        data = json.loads(reply[start : end + 1]) if start >= 0 else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        raise UnreadableReply(reply[:200])
+    values = [v for v in data.get("values") or [] if isinstance(v, dict)]
+    vague = [v for v in data.get("vague") or [] if isinstance(v, dict)]
+    return values, vague
+
+
+def _normal(text: str) -> str:
+    text = text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    return " ".join(text.lower().split())
+
+
+def stated(entry: dict, message: str) -> bool:
+    """Whether the Planner's message holds the entry's quote, and, for a number
+    or date, whether the quote has one in it. Guards against guesses."""
+    quote = _normal(str(entry.get("quote") or ""))
+    if not quote or quote not in _normal(message):
+        return False
+    if entry.get("field") in _NUMERIC:
+        return bool(re.search(r"\d", quote) or _NUMBER_WORDS.search(quote))
+    return True
+
+
+def apply_extraction(draft: BriefDraft, values: list[dict], message: str) -> BriefDraft:
+    """The draft with every value the Planner stated. Anything not stated in
+    the message, or not a valid value, is left out."""
+    for entry in values:
+        if not stated(entry, message):
+            continue
+        try:
+            draft = _apply(draft, entry)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue  # not a value code can use; the ask stays open
+    return draft
+
+
+def _airport(value) -> str:
+    code = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", code):
+        raise ValueError(code)
+    return code
+
+
+def _whole(value) -> int:
+    number = int(value)
+    if number != float(value):
+        raise ValueError(value)
+    return number
+
+
+def _apply(draft: BriefDraft, entry: dict) -> BriefDraft:
+    name = entry["field"]
+    value = entry.get("value")
+    if name == "booking_groups":
+        old = {frozenset(g.travelers): g for g in draft.booking_groups}
+        groups = []
+        for group in entry["groups"]:
+            travelers = tuple(str(t).strip() for t in group["travelers"] if str(t).strip())
+            if not travelers:
+                raise ValueError("empty group")
+            kept = old.get(frozenset(travelers))
+            groups.append(kept if kept else GroupDraft(travelers))
+        return replace(draft, booking_groups=tuple(groups))
+    if name in ("card_programs", "acceptable_cabins"):
+        if name == "card_programs":
+            new = {"card_programs": frozenset(CardProgram(v) for v in value) or None}
+        else:
+            cabins = tuple(dict.fromkeys(Cabin(v) for v in value))
+            new = {"acceptable_cabins": cabins or None}
+        who = entry.get("travelers")
+        names = None if who == "all" else {str(t).strip() for t in who}
+        groups = tuple(
+            replace(g, **new) if names is None or names & set(g.travelers) else g
+            for g in draft.booking_groups
+        )
+        return replace(draft, booking_groups=groups)
+    if name in ("origin", "destination"):
+        return replace(draft, **{name: _airport(value)})
+    if name in ("leave_no_earlier_than", "arrive_by"):
+        return replace(draft, **{name: date.fromisoformat(str(value))})
+    if name == "arrive_by_stretch_days":
+        return replace(draft, arrive_by_stretch_days=_whole(value))
+    if name in ("points_limit", "points_stretch"):
+        cabin = Cabin(entry["cabin"])
+        attr = "points_limits" if name == "points_limit" else "points_stretches"
+        return replace(draft, **{attr: {**getattr(draft, attr), cabin: _whole(value)}})
+    if name == "cash_limit":
+        return replace(draft, cash_limit_usd=_whole(value))
+    if name == "cash_stretch":
+        return replace(draft, cash_stretch_usd=_whole(value))
+    if name in ("origin_reach", "destination_reach"):
+        airports = frozenset(_airport(a) for a in entry["airports"])
+        if not airports:
+            raise ValueError("no airports")
+        reach = Reach(str(entry["description"]).strip(), airports)
+        return replace(draft, **{name: reach})
+    if name == "preferences":
+        return replace(
+            draft, preferences=tuple(str(p).strip() for p in value if str(p).strip())
+        )
+    raise KeyError(name)
+
+
+def with_vague_words(found: list[Ask], vague: list[dict]) -> list[Ask]:
+    """Each ask with the vague words the Planner used for its field, if any."""
+    words = {}
+    for entry in vague:
+        if entry.get("field") and entry.get("words"):
+            words.setdefault(str(entry["field"]), str(entry["words"]))
+    return [replace(ask, vague_words=words.get(ask.field, "")) for ask in found]
+
+
+# --- What the thread shows --------------------------------------------------
+
+
+class ThreadStatus(Enum):
+    DRAFTING = "drafting"  # no Brief card yet
+    WAITING_FOR_APPROVAL = "waiting for approval"  # a card, never approved
+    RUNNING = "running"  # an approved version runs
+    ENDED = "ended"
+
+
+@dataclass(frozen=True)
+class ThreadView:
+    """A thread as the Planner sees it."""
+
+    thread_id: str
+    owner_id: str
+    title: str
+    status: ThreadStatus
+    messages: tuple[Message, ...]
+    approved_version: int | None  # the version that runs, if any
+    pending_version: int | None  # a newer card waiting for Approve, if any
+    calls_a_day: int  # the Brief's share of the daily call budget
+    calls_used_today: int
+    ended_because: str | None = None
+
+
+def title_of(thread: Thread) -> str:
+    draft = thread.draft
+    if draft.origin and draft.destination:
+        title = f"{draft.origin} to {draft.destination}"
+        return f"{title} by {draft.arrive_by}" if draft.arrive_by else title
+    first = thread.messages[0].text if thread.messages else "New Brief"
+    return first if len(first) <= 60 else first[:57] + "..."

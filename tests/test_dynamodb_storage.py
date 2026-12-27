@@ -430,3 +430,56 @@ def test_a_search_recorded_late_with_an_earlier_time_still_comes_back_in_order(
     storage(client).record_search(started_first)
 
     assert reader.search_records() == [started_first, recorded_first]
+
+
+def made_up_thread():
+    from travel_scout.chat import (
+        Ask,
+        BriefCard,
+        BriefDraft,
+        CardRow,
+        GroupDraft,
+        Message,
+        MessageKind,
+        Thread,
+    )
+    from travel_scout.brief import Reach
+
+    at = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    draft = BriefDraft(
+        booking_groups=(
+            GroupDraft(("Ana", "Ben"), frozenset({CardProgram.CHASE}), (Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY)),
+            GroupDraft(("Cleo",)),
+        ),
+        origin="NCE",
+        leave_no_earlier_than=date(2027, 7, 17),
+        points_limits={Cabin.PREMIUM_ECONOMY: 60_000},
+        points_stretches={Cabin.PREMIUM_ECONOMY: 10_000},
+        cash_limit_usd=2_500,
+        origin_reach=Reach("European hubs", frozenset({"CDG", "FCO"})),
+        preferences=("no red-eyes",),
+    )
+    return Thread(
+        owner_id="planner-1",
+        messages=(
+            Message(MessageKind.PLANNER, "six of us", at),
+            Message(MessageKind.QUESTION, "Who?", at, asks=(Ask("card_programs", "Cleo", "some cards"),)),
+            Message(MessageKind.BRIEF_CARD, "Here", at, card=BriefCard(1, (CardRow("From", "NCE"),))),
+            Message(MessageKind.NOT_APPROVED, "No", at, version=1, reasons=("No Cash Limit",)),
+        ),
+        draft=draft,
+        card_version=1,
+    )
+
+
+def test_a_thread_comes_back_whole_and_its_brief_lives_under_the_same_id(client):
+    thread = made_up_thread()
+    first = storage(client).add_thread(thread)
+    second = storage(client).add_thread(thread)
+    storage(client).save_brief(first, BriefHistory(europe_brief()))
+
+    assert storage(client).thread(first) == thread
+    assert storage(client).thread_ids() == [first, second]
+    assert storage(client).brief_ids() == [first]
+    with pytest.raises(KeyError):
+        storage(client).thread("no-such-thread")

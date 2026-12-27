@@ -11,6 +11,8 @@
     "appUrl": "",
     "searchEveryMinutes": 2,
     "buildProposalsEveryMinutes": 60,
+    "loginDomainPrefix": "",
+    "devUrl": "",
     "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
     "@aws-cdk/core:checkSecretUsage": true,
     "@aws-cdk/aws-iam:minimizePolicies": true,
