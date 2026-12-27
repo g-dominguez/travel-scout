@@ -7,6 +7,11 @@ Lambda's environment. The CDK stack (`infra/`) sets every variable below.
 - TRAVEL_SCOUT_MODEL_ID: the Bedrock model (see `travel_scout.bedrock`)
 - TRAVEL_SCOUT_PLANNER_EMAIL, TRAVEL_SCOUT_APP_URL: where alerts go and the
   chat's base URL (alerts aren't sent from AWS yet)
+- TRAVEL_SCOUT_BUDGET_NAME, TRAVEL_SCOUT_BUDGET_ACCOUNT: the AWS Budget the
+  spend meter reads (see `travel_scout.aws_spend`)
+- TRAVEL_SCOUT_SPEND_CAP_USD: the monthly spend cap (default $25)
+- TRAVEL_SCOUT_FIRECRAWL_USD_PER_CREDIT: Firecrawl's price per credit
+  (default: a placeholder, see `travel_scout.spend`)
 
 Secret values are read at run time, kept in memory only, and never logged.
 """
@@ -16,12 +21,26 @@ import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from travel_scout.aws_spend import (
+    BUDGET_ACCOUNT_VARIABLE,
+    BUDGET_NAME_VARIABLE,
+    DEFAULT_BUDGET_NAME,
+    SPEND_CAP_VARIABLE,
+    USD_PER_CREDIT_VARIABLE,
+    BudgetSpend,
+    DynamoDbFirecrawlCredits,
+)
 from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
-from travel_scout.engine import Engine
+from travel_scout.engine import MONTHLY_SPEND_CAP_USD, Engine
 from travel_scout.firecrawl import FirecrawlPositioningPrices
 from travel_scout.ports import Email
 from travel_scout.seats_aero import SeatsAeroAwardSource
+from travel_scout.spend import (
+    FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER,
+    FirecrawlCreditCounter,
+    MonthlySpend,
+)
 
 SEATS_AERO_SECRET_VARIABLE = "SEATS_AERO_SECRET_NAME"
 FIRECRAWL_SECRET_VARIABLE = "FIRECRAWL_SECRET_NAME"
@@ -96,28 +115,42 @@ class NoMailerYet:
         raise RuntimeError("Email isn't set up in AWS yet (issue #13).")
 
 
-class NoSpendMeterYet:
-    """Stands in until the spend cap exists (issue #12)."""
-
-    def spent_this_month_usd(self) -> Decimal:
-        return Decimal(0)
-
-
 def hosted_engine(environ=os.environ) -> Engine:
     """The Engine with its hosted adapters. Nothing is called until it runs."""
     model = BedrockModel(model_id=environ.get(MODEL_ID_VARIABLE))
+    clock = SystemClock()
+    table = environ[TABLE_VARIABLE]
+    credits = DynamoDbFirecrawlCredits(table_name=table)
     return Engine(
         award_source=SeatsAeroAwardSource(
             api_key=SecretValue(environ[SEATS_AERO_SECRET_VARIABLE])
         ),
         positioning_prices=FirecrawlPositioningPrices(
-            api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]), model=model
+            api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]),
+            model=model,
+            on_credits=FirecrawlCreditCounter(credits, clock),
         ),
         model=model,
         mailer=NoMailerYet(),
-        clock=SystemClock(),
-        storage=DynamoDbStorage(table_name=environ[TABLE_VARIABLE]),
-        spend_meter=NoSpendMeterYet(),
+        clock=clock,
+        storage=DynamoDbStorage(table_name=table),
+        spend_meter=MonthlySpend(
+            aws_spend=BudgetSpend(
+                budget_name=environ.get(BUDGET_NAME_VARIABLE) or DEFAULT_BUDGET_NAME,
+                account_id=environ.get(BUDGET_ACCOUNT_VARIABLE) or None,
+            ),
+            credits=credits,
+            usd_per_credit=_decimal(
+                environ, USD_PER_CREDIT_VARIABLE, FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER
+            ),
+            clock=clock,
+        ),
         planner_email=environ.get(PLANNER_EMAIL_VARIABLE, ""),
         app_url=environ.get(APP_URL_VARIABLE, ""),
+        spend_cap_usd=_decimal(environ, SPEND_CAP_VARIABLE, MONTHLY_SPEND_CAP_USD),
     )
+
+
+def _decimal(environ, name: str, default: Decimal) -> Decimal:
+    value = environ.get(name)
+    return default if not value else Decimal(value)

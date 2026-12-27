@@ -4,7 +4,7 @@ import json
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Match, Template
+from aws_cdk.assertions import Annotations, Match, Template
 
 from stack import Settings, TravelScoutStack
 
@@ -114,11 +114,14 @@ def test_the_jobs_run_on_their_schedules(template):
 
 
 def test_every_job_reaches_the_table_only_through_the_adapters_calls(template):
+    adapter_calls = {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"}
     for job in ("PickSearches", "RunSearches", "BuildProposals"):
         table_actions = {
             a for a in actions(role_statements(template, job)) if a.startswith("dynamodb:")
         }
-        assert table_actions == {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"}
+        # Only Build Proposals spends Firecrawl credits, added with UpdateItem.
+        extra = {"dynamodb:UpdateItem"} if job == "BuildProposals" else set()
+        assert table_actions == adapter_calls | extra
 
 
 def test_each_job_reads_only_the_secrets_it_needs(template):
@@ -155,3 +158,114 @@ def test_only_the_model_jobs_can_invoke_the_configured_model(template):
 
 def test_names_and_descriptions_use_hyphens_not_em_dashes(template):
     assert "\u2014" not in json.dumps(template.to_json())
+
+
+# --- Spend cap (issue #12) -----------------------------------------------------
+
+
+def stack_with(**settings) -> Template:
+    app = cdk.App()
+    stack = TravelScoutStack(
+        app,
+        "TravelScout",
+        settings=Settings(**settings),
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+    )
+    return Template.from_stack(stack)
+
+
+@pytest.fixture(scope="module")
+def with_email() -> Template:
+    return stack_with(planner_email="planner@example.com")
+
+
+def test_a_monthly_25_dollar_cost_budget_emails_the_planner_at_80_percent(with_email):
+    with_email.resource_count_is("AWS::Budgets::Budget", 1)
+    with_email.has_resource_properties(
+        "AWS::Budgets::Budget",
+        {
+            "Budget": {
+                "BudgetName": "travel-scout-monthly-cap",
+                "BudgetType": "COST",
+                "TimeUnit": "MONTHLY",
+                "BudgetLimit": {"Amount": 25, "Unit": "USD"},
+                "CostTypes": {"IncludeCredit": False, "IncludeRefund": False},
+            },
+            "NotificationsWithSubscribers": [
+                {
+                    "Notification": {
+                        "NotificationType": "ACTUAL",
+                        "ComparisonOperator": "GREATER_THAN",
+                        "Threshold": 80,
+                        "ThresholdType": "PERCENTAGE",
+                    },
+                    "Subscribers": [
+                        {"SubscriptionType": "EMAIL", "Address": "planner@example.com"}
+                    ],
+                }
+            ],
+        },
+    )
+
+
+def test_without_a_planner_email_the_budget_has_no_alarm_and_synth_warns():
+    app = cdk.App()
+    stack = TravelScoutStack(
+        app, "TravelScout", settings=Settings(),
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+    )
+    template = Template.from_stack(stack)
+
+    [budget] = template.find_resources("AWS::Budgets::Budget").values()
+    assert "NotificationsWithSubscribers" not in budget["Properties"]
+    warnings = Annotations.from_stack(stack).find_warning("*", Match.string_like_regexp("plannerEmail"))
+    assert warnings
+
+
+def test_the_cap_and_firecrawl_price_are_settings(with_email):
+    template = stack_with(monthly_spend_cap_usd="40", firecrawl_usd_per_credit="0.0008")
+
+    template.has_resource_properties(
+        "AWS::Budgets::Budget",
+        {"Budget": Match.object_like({"BudgetLimit": {"Amount": 40, "Unit": "USD"}})},
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "travel_scout.handlers.build_proposals",
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "TRAVEL_SCOUT_SPEND_CAP_USD": "40",
+                        "TRAVEL_SCOUT_FIRECRAWL_USD_PER_CREDIT": "0.0008",
+                        "TRAVEL_SCOUT_BUDGET_NAME": "travel-scout-monthly-cap",
+                        "TRAVEL_SCOUT_BUDGET_ACCOUNT": ACCOUNT,
+                    }
+                )
+            },
+        },
+    )
+
+
+def test_a_cap_that_is_not_a_dollar_amount_fails_synth():
+    with pytest.raises(ValueError, match="monthlySpendCapUsd"):
+        stack_with(monthly_spend_cap_usd="lots")
+
+
+def test_only_the_jobs_the_switch_stops_can_read_the_budget(with_email):
+    def budget_statements(job):
+        return [
+            s for s in role_statements(with_email, job)
+            if "budgets:ViewBudget" in actions([s])
+        ]
+
+    assert budget_statements("RunSearches") == []
+    for job in ("PickSearches", "BuildProposals"):
+        [statement] = budget_statements(job)
+        assert actions([statement]) == {"budgets:ViewBudget"}
+        assert "budget/travel-scout-monthly-cap" in json.dumps(statement["Resource"])
+    assert not any(
+        a.startswith("budgets:") and a != "budgets:ViewBudget"
+        for job in ("PickSearches", "RunSearches", "BuildProposals")
+        for a in actions(role_statements(with_email, job))
+    )

@@ -165,9 +165,14 @@ class Clock(Protocol):
 # --- Spend meter ------------------------------------------------------------
 
 
+class SpendMeterError(Exception):
+    """This month's spend couldn't be read."""
+
+
 class SpendMeter(Protocol):
     def spent_this_month_usd(self) -> Decimal:
-        """What Bedrock, AWS and Firecrawl have cost so far this month."""
+        """What Bedrock, AWS and Firecrawl have cost so far this month.
+        Raises SpendMeterError if it can't be read."""
         ...
 
 

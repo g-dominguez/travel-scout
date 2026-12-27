@@ -8,7 +8,7 @@ The stack (`infra/stack.py`, ADR 0003) holds one DynamoDB table and three schedu
 | Searches | `travel_scout.handlers.run_searches` | every 2 minutes | table, seats.aero secret |
 | Build Proposals | `travel_scout.handlers.build_proposals` | every hour | table, Bedrock, seats.aero and Firecrawl secrets |
 
-Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. Email (issue #13), the spend cap (issue #12) and the chat (issue #14) aren't in the stack yet. Until the chat exists, Briefs are added with the admin command line below.
+Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)). Email (issue #13) and the chat (issue #14) aren't in the stack yet. Until the chat exists, Briefs are added with the admin command line below.
 
 ## Prerequisites
 
@@ -48,7 +48,9 @@ npx aws-cdk@2 diff TravelScout # what would change
 npx aws-cdk@2 deploy TravelScout
 ```
 
-Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl`, `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60).
+Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl`, `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60), and the spend cap settings below.
+
+Pass `plannerEmail` on the command line (`-c plannerEmail=you@example.com`), not in `cdk.json`: the repo is public. Without it, synth warns and the budget is deployed with no 80% alarm email.
 
 The deploy prints these outputs; keep them for the steps below:
 
@@ -57,6 +59,26 @@ The deploy prints these outputs; keep them for the steps below:
 - `...FunctionLogs`: each job's log group
 
 The schedules start as soon as the deploy finishes. With no running Brief, every run does nothing and makes no outside calls.
+
+## Spend cap
+
+Bedrock, AWS and Firecrawl together are capped per calendar month (UTC). At the cap, the search picks and Build Proposals jobs skip their work (no Bedrock or Firecrawl calls) and searches keep running. Each job's summary then carries a warning saying so.
+
+- **The budget.** The stack creates an AWS Budget (`AWS::Budgets::Budget`, default name `travel-scout-monthly-cap`): a monthly cost budget for the cap, counting usage before credits and refunds, that emails `plannerEmail` when actual spend passes 80%. It covers the whole account, so anything else in the account counts too. Budgets without actions are free.
+- **What the switch counts.** The search picks and Build Proposals Lambdas read the budget's month-to-date actual spend (`DescribeBudget`, reused for 10 minutes) and add the Firecrawl credits spent this month at `firecrawlUsdPerCredit`. Credits are kept on the table (item `SPEND` / `FIRECRAWL_CREDITS#YYYY-MM`) as each Firecrawl call reports them. Cost Explorer isn't used: its API costs $0.01 a request.
+- **Lag.** AWS refreshes a budget's spend a few times a day, so both the switch and the 80% email trail real spend by hours.
+- **Firecrawl isn't in the 80% email.** AWS Budgets can only see AWS costs, so the email fires at 80% of AWS spend alone. The switch at 100% does count Firecrawl.
+- **If the spend can't be read** (budget missing, permission denied), the switch treats the cap as reached: picks and Proposal building pause, searches keep running, and the job summary says why.
+
+| Context key | Default | Meaning |
+|---|---|---|
+| `monthlySpendCapUsd` | `25` | The cap, in USD. Sets the budget amount and the switch. |
+| `firecrawlUsdPerCredit` | `0.01` (**placeholder**) | Firecrawl's dollar price per credit. A Stage 0 open item (PLAN.md): set the real price once known. The placeholder is meant to be on the high side. |
+| `budgetName` | `travel-scout-monthly-cap` | The budget's name. Must be unique in the account. |
+
+The two jobs' roles get `budgets:ViewBudget` on that budget and `aws-portal:ViewBilling` (which the Service Authorization Reference lists for `DescribeBudget`; it takes no resource). Build Proposals also gets `dynamodb:UpdateItem` on the table to add credits.
+
+To check after a deploy: `aws budgets describe-budget --account-id ACCOUNT --budget-name travel-scout-monthly-cap --region us-east-1` shows the limit, and `describe-notifications-for-budget` the 80% alarm.
 
 ## Add the Transfer Partner list and a Brief
 
