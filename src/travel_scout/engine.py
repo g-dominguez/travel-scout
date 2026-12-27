@@ -14,6 +14,7 @@ from travel_scout.ports import (
     AwardSource,
     AwardSourceError,
     Clock,
+    Email,
     FoundSeats,
     Mailer,
     Model,
@@ -357,10 +358,11 @@ class Engine:
         )
         return seats
 
-    def send_alerts(self) -> None:
+    def send_alerts(self) -> dict[str, int]:
         """Email the Planner about each running Brief's Proposals that are new
         or worth a repeat, and send its weekly summary when one is due.
-        Ended Briefs get neither."""
+        Ended Briefs get neither. Returns how many emails each running Brief got."""
+        sent = {}
         for brief_id, brief in self._running_briefs():
             decision = decide_alerts(
                 brief,
@@ -374,6 +376,22 @@ class Engine:
                 self._mailer.send(email)
             # Saved only once sent, so a failed send is decided again next time.
             self._storage.save_alert_history(brief_id, decision.history)
+            sent[brief_id] = len(decision.emails)
+        return sent
+
+    def send_test_email(self) -> None:
+        """One email to the Planner, to check that mail gets through."""
+        self._mailer.send(
+            Email(
+                to=self._planner_email,
+                subject="Travel Scout test email",
+                body=(
+                    "This is a test from Travel Scout. If it arrived, alerts and "
+                    "weekly summaries will too.\n\n"
+                    f"Travel Scout: {self._app_url or '(no app URL set yet)'}\n"
+                ),
+            )
+        )
 
     def thread_link(self, brief_id: str) -> str:
         """Where the Brief's chat thread is."""
