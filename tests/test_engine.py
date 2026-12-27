@@ -15,9 +15,9 @@ from travel_scout.fakes import (
     FakeSpendMeter,
     InMemoryStorage,
 )
-from travel_scout.ports import AwardSeat
+from travel_scout.ports import AwardSeat, Money
 
-from briefs import solo_brief
+from briefs import europe_brief, solo_brief
 
 
 def make_engine(award_source: FakeAwardSource) -> Engine:
@@ -40,7 +40,7 @@ def made_up_seat(**changes) -> AwardSeat:
         departs_on=date(2027, 3, 3),
         cabin=Cabin.BUSINESS,
         points_per_seat=85_000,
-        taxes_per_seat_usd=Decimal("56.10"),
+        taxes_per_seat=Money(Decimal("56.10"), "USD"),
         seats_left=2,
     )
     return AwardSeat(**(values | changes))
@@ -60,7 +60,7 @@ def test_an_approved_brief_is_searched_and_gets_a_proposal():
     assert choice.cabin == Cabin.BUSINESS
     assert choice.program == "aeroplan"
     assert choice.points_per_seat == 85_000
-    assert choice.taxes_per_seat_usd == Decimal("56.10")
+    assert choice.taxes_per_seat == Money(Decimal("56.10"), "USD")
 
 
 def test_a_brief_that_is_not_approved_runs_no_searches():
@@ -73,3 +73,15 @@ def test_a_brief_that_is_not_approved_runs_no_searches():
 
     assert award_source.searches == []
     assert engine.proposals(brief_id) == []
+
+
+def test_a_search_asks_for_every_cabin_some_booking_group_accepts():
+    award_source = FakeAwardSource()
+    engine = make_engine(award_source)
+    brief_id = engine.draft(europe_brief())
+
+    engine.approve(brief_id, version=1)
+    engine.run_due_searches()
+
+    [search] = award_source.searches
+    assert search.cabins == {Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY}

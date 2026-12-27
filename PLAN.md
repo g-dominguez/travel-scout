@@ -32,7 +32,7 @@
 **Write-up:** Done 2026-12-27 in PR #17 (issue #2), 27 tests, built test-first. The Brief, `validate()` and `BriefHistory` are in `src/travel_scout/brief.py`. `validate()` returns every reason at once. Besides the checks above, it also rejects a missing owner ID, no Booking Groups, a Traveler in two groups or listed twice, and any negative limit or Stretch. A Points Limit is only required for cabins some Booking Group accepts. One-way is enforced by shape: there is no return field. Tests run with sockets blocked, and the Europe and solo Briefs in `tests/briefs.py` use made-up data. Open: approving an older version again makes it the running one, which works as an undo. Decide whether to keep that before Briefs are stored.
 
 ### 2. Search and the call budget
-- [ ] One shared interface for award sources. seats.aero is the first source.
+- [X] One shared interface for award sources. seats.aero is the first source.
 - [ ] A search list runner that splits 600 calls a day between running Briefs and never goes over.
 - [ ] A record of every search and its result, so nothing is repeated without reason.
 

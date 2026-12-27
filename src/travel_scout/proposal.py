@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 
 from travel_scout.brief import Cabin
+from travel_scout.money import Money
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,7 @@ class GroupChoice:
     cabin: Cabin
     program: str
     points_per_seat: int
-    taxes_per_seat_usd: Decimal
+    taxes_per_seat: Money | None  # None when the source doesn't say
 
 
 @dataclass(frozen=True)
