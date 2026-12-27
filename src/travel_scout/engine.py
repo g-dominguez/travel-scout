@@ -3,6 +3,7 @@
 It holds no state of its own between calls; everything lives in Storage.
 """
 
+import logging
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -79,6 +80,10 @@ from travel_scout.proposal_builder import (
 )
 from travel_scout.search_picks import check_picks, prompt_for
 from travel_scout.transfer_partners import TransferPartnerList
+
+logger = logging.getLogger(__name__)
+"""Warnings carry error codes and reasons, never the Planner's words or the
+model's replies."""
 
 NO_TRANSFER_PARTNERS = (
     "There is no Transfer Partner list yet, so no Proposals can be built."
@@ -281,7 +286,8 @@ class Engine:
             )
             try:
                 reply = self._model.respond(prompt)
-            except ModelError:
+            except ModelError as e:
+                logger.warning("Search picks for Brief %s: %s", brief_id, e)
                 # Nothing is kept, so the next run today asks again. Until
                 # then the runner searches the Brief's own route.
                 continue
@@ -513,7 +519,8 @@ class Engine:
         complete = True
         try:
             picks = choose_positioning(self._model, brief, proposals)
-        except ModelError:
+        except ModelError as e:
+            logger.warning("Positioning picks for Brief %s: %s", brief_id, e)
             picks = [default_picks(brief, p) for p in proposals]
             complete = False
         prices = _FailureNoting(self._positioning_prices)
@@ -787,7 +794,16 @@ class Engine:
                 extraction_prompt(thread.draft, last.text if last else None, text, self._today())
             )
             values, vague = read_extraction(reply)
-        except (ModelError, UnreadableReply):
+        except ModelError as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
+            note = (
+                "Travel Scout couldn't reach the model just now, so that message "
+                "wasn't read. Please send it again."
+            )
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        except UnreadableReply as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
             note = "Travel Scout couldn't read that just now. Please send it again."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
@@ -1044,7 +1060,8 @@ class Engine:
         the call fails."""
         try:
             phrased = self._model.respond(question_prompt(asks, text)).strip()
-        except ModelError:
+        except ModelError as e:
+            logger.warning("Wording a question: %s", e)
             phrased = ""
         return phrased or default_question(asks)
 

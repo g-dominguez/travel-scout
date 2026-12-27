@@ -2,6 +2,7 @@
 the way the chat API calls the Engine, with a fake model replaying recorded,
 made-up replies. Code, not the model, decides what is still missing."""
 
+import logging
 import json
 from datetime import datetime, timezone
 
@@ -110,7 +111,7 @@ class ScriptedModel(FakeModel):
         return reply
 
 
-def test_when_the_model_cant_phrase_the_question_code_asks_in_its_own_words():
+def test_when_the_model_cant_phrase_the_question_code_asks_in_its_own_words(caplog):
     model = ScriptedModel(
         [
             extracted(
@@ -139,23 +140,37 @@ def test_when_the_model_cant_phrase_the_question_code_asks_in_its_own_words():
         "- What's the most cash for all Travelers together, covering taxes, "
         "fees and getting to and from the flights?"
     )
+    assert "made-up outage" in caplog.text
 
 
-def test_when_the_model_cant_read_a_message_nothing_changes_and_the_planner_is_told():
-    model = ScriptedModel([ModelError("made-up outage"), "not JSON at all"])
+def test_when_the_model_cant_read_a_message_nothing_changes_and_the_planner_is_told(caplog):
+    model = ScriptedModel(
+        [ModelError("Bedrock refused the call (AccessDeniedException)."), "not JSON at all"]
+    )
     engine = make_engine(model)
 
-    thread_id = engine.start_thread(owner_id="planner-1", prompt="From Nice")
-    engine.say(thread_id, "To LA")
+    with caplog.at_level(logging.WARNING):
+        thread_id = engine.start_thread(owner_id="planner-1", prompt="From Nice")
+        engine.say(thread_id, "To LA")
 
     kinds = [(m.kind, m.text) for m in engine.thread(thread_id).messages]
-    note = "Travel Scout couldn't read that just now. Please send it again."
     assert kinds == [
         (MessageKind.PLANNER, "From Nice"),
-        (MessageKind.NOTE, note),
+        (
+            MessageKind.NOTE,
+            "Travel Scout couldn't reach the model just now, so that message "
+            "wasn't read. Please send it again.",
+        ),
         (MessageKind.PLANNER, "To LA"),
-        (MessageKind.NOTE, note),
+        (MessageKind.NOTE, "Travel Scout couldn't read that just now. Please send it again."),
     ]
+    logged = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(logged) == 2
+    assert "AccessDeniedException" in logged[0].getMessage()
+    text = caplog.text
+    # Never the Planner's words or the model's reply.
+    assert "From Nice" not in text and "To LA" not in text
+    assert "not JSON at all" not in text
 
 
 # The Europe prompt from the grilling session (PROJECT_SUMMARY.md), then the

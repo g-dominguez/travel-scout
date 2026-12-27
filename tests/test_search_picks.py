@@ -275,13 +275,14 @@ def test_when_every_pick_is_refused_the_runner_searches_the_route():
     assert setup.award_source.searches == [SOLO_ROUTE]
 
 
-def test_when_the_model_fails_the_brief_is_asked_about_again_later_that_day():
+def test_when_the_model_fails_the_brief_is_asked_about_again_later_that_day(caplog):
     setup = Setup([reply(pick("BOS", "HND", "2027-03-03", "2027-03-03"))])
     setup.model.failing = True
     solo_id = setup.running(solo_brief())
 
     setup.engine.pick_searches()
     assert setup.engine.todays_searches(solo_id) is None
+    assert "made-up outage" in caplog.text
     setup.engine.run_due_searches()
     assert setup.award_source.searches == [SOLO_ROUTE]
 

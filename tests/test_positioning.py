@@ -550,7 +550,7 @@ def test_positioning_after_arrive_by_but_within_its_stretch_is_labeled_stretched
     assert "stretched" in proposal.labels
 
 
-def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day():
+def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day(caplog):
     prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
         fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
     world = World(award(), prices)
@@ -559,6 +559,7 @@ def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day():
     [proposal] = world.run()
 
     assert proposal.positioning[0].cost == usd("950")
+    assert "made-up outage" in caplog.text
 
 
 def test_after_a_failed_model_call_the_next_build_asks_again():

@@ -272,7 +272,7 @@ def test_an_unsuccessful_response_is_a_failed_call():
         source(FakeUrlopen(body)).train_estimate("Nice", "Rome")
 
 
-def test_a_failed_model_call_is_a_failed_train_estimate_not_no_estimate():
+def test_a_failed_model_call_is_a_failed_train_estimate_not_no_estimate(caplog):
     model = FakeModel()
     model.failing = True
 
@@ -280,3 +280,4 @@ def test_a_failed_model_call_is_a_failed_train_estimate_not_no_estimate():
         source(FakeUrlopen(fixture("search_trains.json")), model=model).train_estimate(
             "Nice", "Rome"
         )
+    assert "made-up outage" in caplog.text
