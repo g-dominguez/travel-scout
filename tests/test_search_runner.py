@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from travel_scout.brief import Cabin, EndReason
+from travel_scout.brief import Cabin, CardProgram, EndReason
 from travel_scout.engine import CallShare, Engine
 from travel_scout.fakes import (
     FakeAwardSource,
@@ -19,6 +19,7 @@ from travel_scout.fakes import (
     InMemoryStorage,
 )
 from travel_scout.ports import AwardSeat, Outcome
+from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import europe_brief, solo_brief
 
@@ -51,6 +52,12 @@ class Setup:
             clock=self.clock,
             storage=InMemoryStorage(),
             spend_meter=FakeSpendMeter(),
+        )
+        self.engine.keep_transfer_partners(
+            TransferPartnerList(
+                partners=(TransferPartner(CardProgram.CHASE, "aeroplan"),),
+                last_checked=now.date(),
+            )
         )
 
     def running(self, brief) -> str:

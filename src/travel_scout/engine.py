@@ -20,7 +20,13 @@ from travel_scout.ports import (
     SpendMeter,
     Storage,
 )
-from travel_scout.proposal import GroupChoice, Proposal
+from travel_scout.proposal import Proposal
+from travel_scout.proposal_builder import build_proposals
+from travel_scout.transfer_partners import TransferPartnerList
+
+NO_TRANSFER_PARTNERS = (
+    "There is no Transfer Partner list yet, so no Proposals can be built."
+)
 
 DAILY_CALLS = 600
 """seats.aero calls a day for all Briefs together. The day resets at midnight UTC."""
@@ -138,27 +144,29 @@ class Engine:
             )
             self._storage.save_award_seats(brief_id, seats)
 
+    def keep_transfer_partners(self, partners: TransferPartnerList) -> None:
+        """The Planner's Transfer Partner list, replacing any kept before."""
+        self._storage.save_transfer_partners(partners)
+
+    def warnings(self) -> list[str]:
+        """What the Planner should fix, such as a stale Transfer Partner list."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return [NO_TRANSFER_PARTNERS]
+        warning = partners.staleness_warning(self._today())
+        return [warning] if warning else []
+
     def build_proposals(self) -> None:
+        """Rebuild each running Brief's ranked Proposals from its latest seats.
+        Without a Transfer Partner list no seat is bookable, so none are built."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return
         for brief_id, brief in self._running_briefs():
-            [group] = brief.booking_groups
-            proposals = [
-                Proposal(
-                    origin=seat.origin,
-                    destination=seat.destination,
-                    departs_on=seat.departs_on,
-                    choices=(
-                        GroupChoice(
-                            booking_group=group.label,
-                            cabin=seat.cabin,
-                            program=seat.program,
-                            points_per_seat=seat.points_per_seat,
-                            taxes_per_seat=seat.taxes_per_seat,
-                        ),
-                    ),
-                )
-                for seat in self._storage.award_seats(brief_id)
-            ]
-            self._storage.save_proposals(brief_id, proposals)
+            built = build_proposals(
+                brief, self._storage.award_seats(brief_id), partners, self._today()
+            )
+            self._storage.save_proposals(brief_id, list(built.proposals))
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():

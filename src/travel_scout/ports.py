@@ -14,6 +14,7 @@ from typing import Protocol
 from travel_scout.brief import BriefHistory, Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal
+from travel_scout.transfer_partners import TransferPartnerList
 
 
 # --- Award source -----------------------------------------------------------
@@ -172,6 +173,14 @@ class Storage(Protocol):
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None: ...
 
     def proposals(self, brief_id: str) -> list[Proposal]: ...
+
+    def save_transfer_partners(self, partners: TransferPartnerList) -> None:
+        """Replace the Planner's Transfer Partner list."""
+        ...
+
+    def transfer_partners(self) -> TransferPartnerList | None:
+        """The Planner's Transfer Partner list, or None if none is kept yet."""
+        ...
 
     def record_search(self, record: SearchRecord) -> None:
         """Add one search to the record. Records are never changed or removed."""
