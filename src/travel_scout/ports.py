@@ -263,11 +263,13 @@ class Storage(Protocol):
         ...
 
     def record_search(self, record: SearchRecord) -> None:
-        """Add one search to the record. Records are never changed or removed."""
+        """Add one search to the record. Records are never changed; storage
+        may drop one 30 days after its search."""
         ...
 
-    def search_records(self) -> list[SearchRecord]:
-        """Every search ever recorded, oldest first."""
+    def search_records(self, since: datetime) -> list[SearchRecord]:
+        """The searches made at or after `since`, oldest first. Read only as
+        far back as needed: the record grows by hundreds of searches a day."""
         ...
 
     def save_build_inputs(self, brief_id: str, inputs: object) -> None:

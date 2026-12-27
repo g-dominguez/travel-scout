@@ -49,6 +49,7 @@ def build_proposals(
             stops=first.stops,
             connections=first.connections,
             seats=_seat_counts(brief.booking_groups, picked),
+            airlines=first.airlines,
         )
         proposals.append(_labeled(brief, proposal))
     # Positioning isn't priced yet, so only a Proposal that needs none can

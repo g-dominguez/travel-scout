@@ -19,7 +19,10 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
 - `THREAD` / thread ID: one Brief's chat thread. Its Brief, once it has one,
   is stored under the same ID in `BRIEF`
 - `SEARCH_RECORD` / `{UTC time}#{random}`: one search, never changed, so a
-  query in sort-key order gives the record oldest first
+  query in sort-key order gives the record oldest first, and a key range
+  reads only the records since a given time. `expires_at` lets DynamoDB's
+  TTL remove a record 30 days after its search. Records saved before
+  `expires_at` was added have none and stay, but no query reads that far back
 
 The table name comes from the TRAVEL_SCOUT_TABLE environment variable when
 hosted. AWS credentials and the Region come from the usual boto3 sources.
@@ -64,6 +67,10 @@ RECORDS_LAND_WITHIN = timedelta(minutes=15)
 """Longest a search can take between its recorded time and being saved. Far
 above any award source call's timeout."""
 
+SEARCH_RECORDS_KEPT = timedelta(days=30)
+"""How long DynamoDB's TTL keeps a search record. Longer than any caller
+reads back (the Engine's SEARCH_RECORD_SHOWN)."""
+
 POSITIONING_PRICES_KEPT = timedelta(days=8)
 """Longer than any saved price is reused (train estimates, 7 days)."""
 
@@ -92,9 +99,11 @@ class DynamoDbStorage:
     def __init__(self, *, table_name: str | None = None, client=None) -> None:
         self._table = table_name or os.environ[TABLE_VARIABLE]
         self._client = client
-        # The search record only grows, so after the first read only recent
-        # records are read again. Keeps a warm Lambda's reads small.
+        # Records already read, by sort key: every record from
+        # `_records_since` on, as of the last read. After the first read only
+        # recent records are read again, which keeps a warm Lambda's reads small.
         self._records: dict[str, SearchRecord] = {}
+        self._records_since: str | None = None
 
     # --- Briefs -------------------------------------------------------------
 
@@ -224,20 +233,31 @@ class DynamoDbStorage:
     # --- The search record -----------------------------------------------------
 
     def record_search(self, record: SearchRecord) -> None:
-        at = record.at.astimezone(UTC).isoformat(timespec="microseconds")
-        self._put(_SEARCH_RECORDS, f"{at}#{uuid.uuid4().hex[:8]}", record)
+        expires = record.at + SEARCH_RECORDS_KEPT
+        self._put(
+            _SEARCH_RECORDS,
+            f"{_time_key(record.at)}#{uuid.uuid4().hex[:8]}",
+            record,
+            expires_at=int(expires.timestamp()),
+        )
 
-    def search_records(self) -> list[SearchRecord]:
-        after = None
-        if self._records:
+    def search_records(self, since: datetime) -> list[SearchRecord]:
+        since_key = _time_key(since)
+        if self._records_since is None or since_key < self._records_since:
+            # Nothing kept reaches back that far: read from `since` on.
+            after = since_key
+            self._records_since = since_key
+        else:
             # A job takes the time before its call and records the search
             # after it returns, so a record can land behind newer ones. Read
             # back far enough to catch those.
-            latest = datetime.fromisoformat(max(self._records).split("#")[0])
-            after = (latest - RECORDS_LAND_WITHIN).isoformat(timespec="microseconds")
+            after = self._records_since
+            if self._records:
+                latest = datetime.fromisoformat(max(self._records).split("#")[0])
+                after = max(after, _time_key(latest - RECORDS_LAND_WITHIN))
         for item in self._query(_SEARCH_RECORDS, after=after):
             self._records[item[SORT_KEY]["S"]] = _unpack(SearchRecord, item)
-        return [self._records[key] for key in sorted(self._records)]
+        return [self._records[key] for key in sorted(self._records) if key > since_key]
 
     # --- The Planner's Transfer Partner list ---------------------------------
 
@@ -305,6 +325,11 @@ class DynamoDbStorage:
 
             self._client = boto3.client("dynamodb")
         return self._client
+
+
+def _time_key(at: datetime) -> str:
+    """A time as the start of a search record's sort key."""
+    return at.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def _of(brief_id: str) -> str:

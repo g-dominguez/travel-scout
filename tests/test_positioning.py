@@ -304,6 +304,24 @@ def test_the_model_is_not_called_and_nothing_repriced_when_results_have_not_chan
     assert proposal.positioning[0].cost == usd("950")
 
 
+def test_a_newer_last_seen_alone_is_shown_without_a_model_call_or_repricing():
+    seen_then = datetime(2027, 2, 1, 9, tzinfo=timezone.utc)
+    seen_now = datetime(2027, 2, 1, 11, tzinfo=timezone.utc)
+    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+    world = World(award(last_seen=seen_then), prices, replies=[end_by_flight()])
+    world.run()
+    calls = len(prices.calls)
+
+    world.found(award(last_seen=seen_now))
+    [proposal] = world.run()
+
+    assert len(world.model.prompts) == 1
+    assert len(prices.calls) == calls
+    assert {c.last_seen for c in proposal.choices} == {seen_now}
+    assert proposal.positioning[0].cost == usd("950")
+
+
 def test_positioning_is_priced_only_for_proposals_that_make_the_list():
     # Nice to LAX needs no Positioning and beats Nice to JFK on points and
     # taxes, so Nice to JFK is dropped before anything is priced.
@@ -450,6 +468,38 @@ def test_a_failed_price_call_is_not_saved():
     assert proposal.positioning[0].cost == usd("950")
 
 
+def test_after_a_failed_price_call_the_next_build_prices_again_with_the_same_seats():
+    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+    prices.failing = True
+    world = World(award(), prices, replies=[end_by_flight()] * 2)
+    world.run()
+
+    prices.failing = False
+    [proposal] = world.run()
+
+    assert proposal.positioning[0].cost == usd("950")
+
+
+def test_once_calls_are_back_the_next_build_tries_the_award_positioning_it_skipped():
+    seats = award() + award(
+        origin="JFK", destination="LAX", flight_numbers="XX9", points_per_seat=40_000,
+        departs_at="2027-07-18T19:00:00", arrives_at="2027-07-18T22:00:00",
+    )
+    world = World(seats, FakePositioningPrices(), replies=[end_by_flight()] * 2)
+    world.found(award())
+    used = world.engine.call_share(world.brief_id).calls_a_day
+    for _ in range(used):
+        world.engine.run_due_searches()
+    world.found(award())
+    world.run()
+    world.clock.advance(timedelta(days=1))
+
+    [proposal] = world.run()
+
+    assert "award" in proposal.positioning[0].labels
+
+
 def test_a_rome_to_new_york_proposal_shows_each_part_of_the_journey_with_cost_and_source():
     trains = {("Nice", "Rome"): Price(
         Decimal("95"), "https://example.test/trains-1", is_estimate=True,
@@ -500,7 +550,7 @@ def test_positioning_after_arrive_by_but_within_its_stretch_is_labeled_stretched
     assert "stretched" in proposal.labels
 
 
-def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day():
+def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day(caplog):
     prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
         fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
     world = World(award(), prices)
@@ -509,6 +559,7 @@ def test_when_the_model_call_fails_positioning_is_flown_on_the_award_day():
     [proposal] = world.run()
 
     assert proposal.positioning[0].cost == usd("950")
+    assert "made-up outage" in caplog.text
 
 
 def test_after_a_failed_model_call_the_next_build_asks_again():

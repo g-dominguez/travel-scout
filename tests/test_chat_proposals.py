@@ -22,7 +22,7 @@ from travel_scout.money import Money
 from travel_scout.ports import AwardSeat, Outcome
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
-from test_chat import SOLO_PROMPT, solo_replies
+from test_chat import SOLO_PROMPT, extracted, solo_replies
 
 NOW = datetime(2027, 2, 1, 12, tzinfo=timezone.utc)
 PLANNER = "planner@example.com"
@@ -54,12 +54,13 @@ def made_up_seat(**changes) -> AwardSeat:
 class World:
     """One running solo Brief, written and approved in the chat."""
 
-    def __init__(self, seats=(made_up_seat(),), replies=()) -> None:
-        self.clock = FakeClock(NOW)
+    def __init__(self, seats=(made_up_seat(),), replies=(), clock=None) -> None:
+        self.clock = clock or FakeClock(NOW)
         self.mailer = FakeMailer()
         self.award_source = FakeAwardSource(list(seats))
         self.model = FakeModel(solo_replies() + list(replies))
         self.storage = InMemoryStorage()
+        self.spend = FakeSpendMeter()
         self.engine = Engine(
             award_source=self.award_source,
             positioning_prices=FakePositioningPrices(),
@@ -67,7 +68,7 @@ class World:
             mailer=self.mailer,
             clock=self.clock,
             storage=self.storage,
-            spend_meter=FakeSpendMeter(),
+            spend_meter=self.spend,
             planner_email=PLANNER,
             app_url=APP,
         )
@@ -210,6 +211,30 @@ def test_opening_the_same_proposal_again_within_10_minutes_spends_no_call():
     world.clock.advance(timedelta(minutes=1))
     world.engine.open_proposal(world.thread_id, listed.proposal_id)
     assert len(world.award_source.searches) == searches_before + 1
+
+
+class TickingClock(FakeClock):
+    """Moves on a millisecond every time it is read, as a real clock does."""
+
+    def now(self) -> datetime:
+        self.advance(timedelta(milliseconds=1))
+        return super().now()
+
+
+def test_opening_again_within_10_minutes_shows_the_seats_the_recheck_found_with_a_real_clock():
+    world = World(clock=TickingClock(NOW))
+    world.a_round()
+    world.award_source.seats_back([made_up_seat(seats_left=3)])
+    [listed] = world.thread().proposals
+    world.engine.open_proposal(world.thread_id, listed.proposal_id)
+    world.clock.advance(timedelta(minutes=2))
+    searches_before = len(world.award_source.searches)
+
+    opened = world.engine.open_proposal(world.thread_id, listed.proposal_id)
+
+    assert len(world.award_source.searches) == searches_before
+    assert opened.note == "Seats rechecked 2 minutes ago."
+    assert opened.proposal.seats == ("business, aeroplan: 3 left, need 1",)
 
 
 def test_opening_a_proposal_of_an_ended_brief_spends_no_call():
@@ -360,6 +385,34 @@ def test_no_is_recorded_and_that_cabin_is_never_asked_about_at_that_price_or_mor
     assert [q.stretch.points_per_seat for q in stretch_questions(world)] == [95_000, 93_000]
 
 
+def test_yes_while_a_newer_card_waits_is_refused_until_that_card_is_approved():
+    cash_500 = extracted({"field": "cash_limit", "value": 500, "quote": "$500"})
+    world = World(seats=[made_up_seat(points_per_seat=95_000)], replies=[cash_500])
+    world.a_round()
+    world.engine.say(world.thread_id, "Make the cash limit $500")
+
+    world.engine.answer_stretch(world.thread_id, number=1, yes=True)
+
+    thread = world.thread()
+    assert (thread.approved_version, thread.pending_version) == (1, 2)
+    assert world.engine.running_brief(world.thread_id).points_limits[J].stretch == 0
+    [question] = stretch_questions(world)
+    assert question.stretch.answer is None
+    assert thread.messages[-1].kind == MessageKind.NOTE
+    assert thread.messages[-1].text == (
+        "Version 2 is waiting for your approval, so I can't add the Stretch yet. "
+        "Approve version 2 or tell me what to change, then answer this question again."
+    )
+
+    world.engine.approve_thread(world.thread_id, version=2)
+    world.engine.answer_stretch(world.thread_id, number=1, yes=True)
+
+    running = world.engine.running_brief(world.thread_id)
+    assert running.cash_limit.usd == 500
+    assert running.points_limits[J].stretch == 5_000
+    assert world.thread().approved_version == 3
+
+
 def test_a_question_can_be_answered_only_once():
     world = World(seats=[made_up_seat(points_per_seat=95_000)])
     world.a_round()
@@ -428,3 +481,79 @@ def test_a_thread_with_no_brief_card_yet_has_nothing_to_end():
     assert engine.thread(thread_id).messages[-1].text == (
         "There's no Brief to end yet. Nothing runs until a Brief is approved."
     )
+
+
+# --- The spend cap in the chat --------------------------------------------------
+
+
+AT_CAP_NOTE = (
+    "This month's spend has reached the $25.00 cap, so I can't read new "
+    "messages until next month. Approve, Booked, Stop and Stretch answers "
+    "still work, and award searches keep running."
+)
+
+
+def test_at_the_cap_a_message_is_kept_but_not_read_by_the_model():
+    world = World()
+    world.spend.spent_usd = Decimal(25)
+    prompts = len(world.model.prompts)
+
+    world.engine.say(world.thread_id, "Make the cash limit $500")
+
+    assert len(world.model.prompts) == prompts
+    planner, note = world.thread().messages[-2:]
+    assert planner.text == "Make the cash limit $500"
+    assert note.kind == MessageKind.NOTE
+    assert note.text == AT_CAP_NOTE
+    assert world.thread().pending_version is None
+
+
+def test_at_the_cap_a_new_thread_is_kept_but_not_read_by_the_model():
+    world = World()
+    world.spend.spent_usd = Decimal(30)
+    prompts = len(world.model.prompts)
+
+    thread_id = world.engine.start_thread(owner_id="planner-1", prompt=SOLO_PROMPT)
+
+    assert len(world.model.prompts) == prompts
+    assert world.engine.thread(thread_id).messages[-1].text == AT_CAP_NOTE
+
+
+def test_when_the_spend_cant_be_read_a_message_is_not_read_by_the_model():
+    world = World()
+    world.spend.failing = True
+    prompts = len(world.model.prompts)
+
+    world.engine.say(world.thread_id, "Make the cash limit $500")
+
+    assert len(world.model.prompts) == prompts
+    assert world.thread().messages[-1].text == (
+        "This month's spend couldn't be read, so I can't read new messages "
+        "until it can. Approve, Booked, Stop and Stretch answers still work, "
+        "and award searches keep running."
+    )
+
+
+def test_at_the_cap_approve_stretch_answers_and_booked_still_work():
+    world = World(seats=[made_up_seat(points_per_seat=95_000)])
+    world.a_round()
+    world.spend.spent_usd = Decimal(25)
+    prompts = len(world.model.prompts)
+
+    world.engine.answer_stretch(world.thread_id, number=1, yes=True)
+    assert world.thread().approved_version == 2
+    world.engine.booked_thread(world.thread_id)
+
+    assert world.thread().ended_because == "booked"
+    assert len(world.model.prompts) == prompts
+
+
+def test_at_the_cap_a_card_can_still_be_approved():
+    cash_500 = extracted({"field": "cash_limit", "value": 500, "quote": "$500"})
+    world = World(replies=[cash_500])
+    world.engine.say(world.thread_id, "Make the cash limit $500")
+    world.spend.spent_usd = Decimal(25)
+
+    world.engine.approve_thread(world.thread_id, version=2)
+
+    assert world.thread().approved_version == 2

@@ -504,6 +504,25 @@ def test_a_cap_that_is_not_a_dollar_amount_fails_synth():
         stack_with(monthly_spend_cap_usd="lots")
 
 
+def test_the_chat_reads_the_spend_so_it_can_stop_calling_the_model_at_the_cap(with_email):
+    with_email.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "travel_scout.chat_api.handler",
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "TRAVEL_SCOUT_SPEND_CAP_USD": "25",
+                        "TRAVEL_SCOUT_BUDGET_NAME": "travel-scout-monthly-cap",
+                        "TRAVEL_SCOUT_BUDGET_ACCOUNT": ACCOUNT,
+                    }
+                )
+            },
+        },
+    )
+    assert "aws-portal:ViewBilling" in actions(role_statements(with_email, "Chat"))
+
+
 def test_only_the_jobs_the_switch_stops_can_read_the_budget(with_email):
     def budget_statements(job):
         return [
@@ -512,12 +531,12 @@ def test_only_the_jobs_the_switch_stops_can_read_the_budget(with_email):
         ]
 
     assert budget_statements("RunSearches") == []
-    for job in ("PickSearches", "BuildProposals"):
+    for job in ("PickSearches", "BuildProposals", "Chat"):
         [statement] = budget_statements(job)
         assert actions([statement]) == {"budgets:ViewBudget"}
         assert "budget/travel-scout-monthly-cap" in json.dumps(statement["Resource"])
     assert not any(
         a.startswith("budgets:") and a != "budgets:ViewBudget"
-        for job in ("PickSearches", "RunSearches", "BuildProposals")
+        for job in ("PickSearches", "RunSearches", "BuildProposals", "Chat")
         for a in actions(role_statements(with_email, job))
     )

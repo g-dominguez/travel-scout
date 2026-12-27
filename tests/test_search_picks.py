@@ -275,13 +275,14 @@ def test_when_every_pick_is_refused_the_runner_searches_the_route():
     assert setup.award_source.searches == [SOLO_ROUTE]
 
 
-def test_when_the_model_fails_the_brief_is_asked_about_again_later_that_day():
+def test_when_the_model_fails_the_brief_is_asked_about_again_later_that_day(caplog):
     setup = Setup([reply(pick("BOS", "HND", "2027-03-03", "2027-03-03"))])
     setup.model.failing = True
     solo_id = setup.running(solo_brief())
 
     setup.engine.pick_searches()
     assert setup.engine.todays_searches(solo_id) is None
+    assert "made-up outage" in caplog.text
     setup.engine.run_due_searches()
     assert setup.award_source.searches == [SOLO_ROUTE]
 
@@ -301,6 +302,18 @@ def test_a_pick_code_cant_read_is_refused_and_the_rest_are_kept():
         replace(SOLO_ROUTE, programs=frozenset({"aeroplan"})),
     )
     assert picks.rejected == ("Pick 1 isn't a search code can read",)
+
+
+def test_the_model_is_told_only_the_last_14_days_of_the_search_record():
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    setup.running(europe_brief())
+    setup.engine.run_due_searches()
+    setup.clock.advance(timedelta(days=15))
+
+    setup.engine.pick_searches()
+
+    [prompt] = setup.model.prompts
+    assert "Searches made so far, most recent first:\n(none yet)" in prompt
 
 
 def test_the_model_is_told_the_reach_dates_programs_calls_and_search_record():

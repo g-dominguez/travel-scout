@@ -17,6 +17,7 @@ message.
 """
 
 import json
+import logging
 import math
 import os
 import urllib.error
@@ -26,6 +27,8 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from travel_scout.ports import Fare, Model, ModelError, PositioningPriceError, Price
+
+logger = logging.getLogger(__name__)
 
 API_URL = "https://api.firecrawl.dev/v2"
 TIMEOUT_SECONDS = 60
@@ -142,9 +145,10 @@ class FirecrawlPositioningPrices:
             return None
         try:
             reply = self._model.respond(_train_prompt(origin, destination, hits))
-        except ModelError:
+        except ModelError as e:
+            logger.warning("Train estimate: %s", e)
             raise PositioningPriceError(
-                "The model couldn't read the train search results."
+                f"The model couldn't read the train search results ({e})"
             ) from None
         return _read_estimate(reply, [hit["url"] for hit in hits])
 

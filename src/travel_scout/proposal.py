@@ -172,6 +172,7 @@ class Proposal:
     seats: tuple[SeatCount, ...] = ()  # one per cabin and program booked
     arrives_at: str | None = None  # local time at the destination
     positioning: tuple[PositioningPart, ...] = ()  # in travel order
+    airlines: str = ""  # the carriers, as the source gives them; "" if not given
 
     @property
     def copy_for_the_group(self) -> str:
@@ -283,10 +284,19 @@ def proposal_id(proposal: Proposal) -> str:
     """A short ID for the Proposal's flight that stays the same across
     rebuilds, so the thread can open it again."""
     p = proposal
-    key = "|".join(
-        [p.origin, p.destination, p.departs_on.isoformat(), p.flight_numbers or "", p.departs_at or ""]
-    )
-    return hashlib.sha256(key.encode()).hexdigest()[:12]
+    parts = [p.origin, p.destination, p.departs_on.isoformat(), p.flight_numbers or "", p.departs_at or ""]
+    if not p.flight_numbers:
+        # Without flight numbers, flights on different programs or airlines
+        # can't be told apart otherwise (as the builder groups them).
+        parts += [*unnumbered_flight(p)]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
+
+
+def unnumbered_flight(proposal: Proposal) -> tuple[str, str]:
+    """For a flight the source gave no numbers for: its program(s) and
+    airlines, which the builder keeps apart."""
+    programs = "+".join(sorted({c.program for c in proposal.choices}))
+    return programs, proposal.airlines
 
 
 @dataclass(frozen=True)

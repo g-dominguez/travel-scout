@@ -3,8 +3,9 @@
 It holds no state of its own between calls; everything lives in Storage.
 """
 
+import logging
 from dataclasses import dataclass, replace
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
@@ -49,6 +50,7 @@ from travel_scout.ports import (
     Model,
     ModelError,
     Outcome,
+    PositioningPriceError,
     PositioningPrices,
     SearchPicks,
     SearchRecord,
@@ -79,6 +81,10 @@ from travel_scout.proposal_builder import (
 from travel_scout.search_picks import check_picks, prompt_for
 from travel_scout.transfer_partners import TransferPartnerList
 
+logger = logging.getLogger(__name__)
+"""Warnings carry error codes and reasons, never the Planner's words or the
+model's replies."""
+
 NO_TRANSFER_PARTNERS = (
     "There is no Transfer Partner list yet, so no Proposals can be built."
 )
@@ -90,6 +96,10 @@ MONTHLY_SPEND_CAP_USD = Decimal(25)
 """Bedrock, AWS and Firecrawl together, per calendar month. At the cap the
 Engine stops search picks and Proposal building; searches keep running."""
 
+
+SEARCH_RECORD_SHOWN = timedelta(days=14)
+"""How far back the search record is read for search picks and the admin
+tool. Storage keeps records longer than this (30 days in DynamoDB)."""
 
 RECHECK_REUSE = timedelta(minutes=10)
 """A Proposal opened again this soon after a recheck spends no new call."""
@@ -188,11 +198,14 @@ class Engine:
         )
         return CallShare(calls_a_day, used_today)
 
-    def search_record(self, brief_id: str) -> list[SearchRecord]:
-        """Every search made for the Brief and its outcome, oldest first."""
+    def search_record(
+        self, brief_id: str, within: timedelta = SEARCH_RECORD_SHOWN
+    ) -> list[SearchRecord]:
+        """The searches made for the Brief in the last `within` (14 days by
+        default) and their outcomes, oldest first."""
         return [
             record
-            for record in self._storage.search_records()
+            for record in self._storage.search_records(since=self._clock.now() - within)
             if record.brief_id == brief_id
         ]
 
@@ -231,6 +244,25 @@ class Engine:
             else:
                 # No seats clears only this search's seats.
                 self._storage.drop_found_seats(brief_id, search)
+            self._drop_covered(brief_id, search)
+
+    def _drop_covered(self, brief_id: str, search: AwardSearch) -> None:
+        """Forget what earlier searches found when this one covered their
+        dates still to come with the same route, cabins and programs: it saw
+        the same flights later. The route search starts at today, so without
+        this yesterday's would keep seats today's no longer finds."""
+        today = self._today()
+        for found in self._storage.found_seats(brief_id):
+            old = found.search
+            same_filters = old != search and search == replace(
+                old, first_date=search.first_date, last_date=search.last_date
+            )
+            if (
+                same_filters
+                and search.first_date <= max(old.first_date, today)
+                and old.last_date <= search.last_date
+            ):
+                self._storage.drop_found_seats(brief_id, old)
 
     def pick_searches(self) -> None:
         """Once a day per running Brief: ask the model for the day's searches
@@ -254,7 +286,8 @@ class Engine:
             )
             try:
                 reply = self._model.respond(prompt)
-            except ModelError:
+            except ModelError as e:
+                logger.warning("Search picks for Brief %s: %s", brief_id, e)
                 # Nothing is kept, so the next run today asks again. Until
                 # then the runner searches the Brief's own route.
                 continue
@@ -308,15 +341,16 @@ class Engine:
 
     def _next_search(self, brief_id: str, brief: Brief, used_today: int) -> AwardSearch:
         """The next of today's picked searches, in turn. Without picks for
-        today, the Brief's own route over its dates."""
+        today, the Brief's own route from today (UTC) or "leave no earlier
+        than", whichever is later, to its last day."""
         picks = self.todays_searches(brief_id)
         if picks is not None and picks.searches:
             return picks.searches[used_today % len(picks.searches)]
         return AwardSearch(
             origin=brief.origin,
             destination=brief.destination,
-            first_date=brief.leave_no_earlier_than,
-            last_date=brief.arrive_by,
+            first_date=max(self._today(), brief.leave_no_earlier_than),
+            last_date=_last_day(brief),
             cabins=frozenset(
                 cabin
                 for group in brief.booking_groups
@@ -348,20 +382,52 @@ class Engine:
             return
         for brief_id, brief in self._running_briefs():
             seats = self._current_seats(brief_id, brief)
-            inputs = (brief, seats, partners)
+            # Last Seen is left out: seats.aero refreshes it with nothing
+            # else changed, and that alone needs no model call or prices.
+            inputs = (brief, [replace(seat, last_seen=None) for seat in seats], partners)
             if self._storage.build_inputs(brief_id) == inputs:
-                continue  # nothing changed: no model call, no prices
+                self._refresh_last_seen(brief_id, brief, seats, partners)
+                continue
             built = build_proposals(brief, seats, partners, self._today())
-            positioning, model_answered = self._positioning(
+            positioning, complete = self._positioning(
                 brief_id, brief, built, partners
             )
             built = with_positioning(brief, built, positioning)
             self._storage.save_proposals(brief_id, list(built.proposals))
             if not built.proposals:
                 self._ask_past_a_stretch(brief_id, brief, seats, partners)
-            if model_answered:
-                # Otherwise the next build asks the model again.
+            if complete:
+                # Otherwise the next build tries again: the model call, a
+                # price lookup or an award Positioning search fell short.
                 self._storage.save_build_inputs(brief_id, inputs)
+
+    def _refresh_last_seen(
+        self,
+        brief_id: str,
+        brief: Brief,
+        seats: list[AwardSeat],
+        partners: TransferPartnerList,
+    ) -> None:
+        """The kept Proposals with each Booking Group's Last Seen taken from
+        the current seats. Building from the seats is plain code: no model
+        call and no prices."""
+        kept = self._storage.proposals(brief_id)
+        built = build_proposals(brief, seats, partners, self._today())
+        rebuilt = {proposal_id_of(p): p for p in built.proposals}
+        refreshed = []
+        for proposal in kept:
+            match = rebuilt.get(proposal_id_of(proposal))
+            if match is None:
+                refreshed.append(proposal)
+                continue
+            seen = {c.booking_group: c.last_seen for c in match.choices}
+            choices = tuple(
+                replace(c, last_seen=seen.get(c.booking_group, c.last_seen))
+                for c in proposal.choices
+            )
+            refreshed.append(replace(proposal, choices=choices))
+        if refreshed != kept:
+            self._storage.save_proposals(brief_id, refreshed)
 
     def _ask_past_a_stretch(
         self,
@@ -440,43 +506,55 @@ class Engine:
         partners: TransferPartnerList,
     ) -> tuple[dict[int, tuple[PositioningPart, ...]], bool]:
         """Positioning for each Proposal that made the list and needs it, and
-        whether the model answered. The model chooses what to price, once per
-        build; if the call fails, each end is flown on the award flight's day."""
+        whether it is complete: the model answered, no price lookup failed
+        and no award Positioning search was skipped or failed. The model
+        chooses what to price, once per build; if the call fails, each end is
+        flown on the award flight's day."""
         needing = [
             (i, p) for i, p in enumerate(built.proposals) if needs_positioning(brief, p)
         ]
         if not needing:
             return {}, True
         proposals = [p for _, p in needing]
-        model_answered = True
+        complete = True
         try:
             picks = choose_positioning(self._model, brief, proposals)
-        except ModelError:
+        except ModelError as e:
+            logger.warning("Positioning picks for Brief %s: %s", brief_id, e)
             picks = [default_picks(brief, p) for p in proposals]
-            model_answered = False
+            complete = False
+        prices = _FailureNoting(self._positioning_prices)
+        award_searches_made = []
+
+        def award_flights(origin: str, destination: str, day: date) -> list[AwardSeat]:
+            seats = self._award_flights(brief_id, brief, origin, destination, day)
+            award_searches_made.append(seats is not None)
+            return seats or []
+
         pricer = PositioningPricer(
             brief,
-            SavedPrices(self._positioning_prices, self._storage, self._clock),
-            lambda origin, destination, day: self._award_flights(
-                brief_id, brief, origin, destination, day
-            ),
+            SavedPrices(prices, self._storage, self._clock),
+            award_flights,
             partners,
         )
         parts = {
             i: pricer.parts(proposal, pick)
             for (i, proposal), pick in zip(needing, picks)
         }
-        return parts, model_answered
+        complete = complete and not prices.failed and all(award_searches_made)
+        return parts, complete
 
     def _award_flights(
         self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
-    ) -> list[AwardSeat]:
+    ) -> list[AwardSeat] | None:
         """Award seats for a Positioning flight, if the Brief's share of
-        today's calls allows. The call is recorded like any other search."""
+        today's calls allows. The call is recorded like any other search.
+        None if it was skipped for the budget or the call failed."""
         if not self._calls_left(brief_id):
-            return []
-        seats = self._search_and_record(brief_id, _one_day(brief, origin, destination, day))
-        return seats or []
+            return None
+        return self._search_and_record(
+            brief_id, _one_day(brief, origin, destination, day), self._clock.now()
+        )
 
     def _calls_left(self, brief_id: str) -> bool:
         """Whether the Brief's share of today's calls, and the day's total,
@@ -488,11 +566,11 @@ class Engine:
         )
 
     def _search_and_record(
-        self, brief_id: str, search: AwardSearch
+        self, brief_id: str, search: AwardSearch, at: datetime
     ) -> list[AwardSeat] | None:
-        """One call to the award source, recorded with its outcome. None if
-        the call failed."""
-        at = self._clock.now()
+        """One call to the award source, recorded at `at` with its outcome.
+        None if the call failed. A caller that keeps the seats keeps them at
+        the same `at`, so the record and the seats match."""
         try:
             seats = self._award_source.search(search)
         except AwardSourceError:
@@ -542,13 +620,12 @@ class Engine:
                 f"Not rechecked: this Brief has used all {share.calls_a_day:,} of "
                 "its calls today. These are the seats last seen.",
             )
-        seats = self._search_and_record(brief_id, search)
+        at = self._clock.now()
+        seats = self._search_and_record(brief_id, search, at)
         if seats is None:
             return OpenedProposal(last_seen, False, RECHECK_FAILED)
         if seats:
-            self._storage.save_found_seats(
-                brief_id, FoundSeats(search, self._clock.now(), tuple(seats))
-            )
+            self._storage.save_found_seats(brief_id, FoundSeats(search, at, tuple(seats)))
         else:
             self._storage.drop_found_seats(brief_id, search)
         fresh = self._fresh(brief, proposal, seats, proposal_id)
@@ -562,7 +639,7 @@ class Engine:
         """What the same recheck found in the last 10 minutes, if one was made
         and didn't fail. Found nothing counts, with no seats."""
         now = self._clock.now()
-        for record in reversed(self.search_record(brief_id)):
+        for record in reversed(self.search_record(brief_id, within=RECHECK_REUSE)):
             if now - record.at >= RECHECK_REUSE:
                 return None
             if record.search == search and record.outcome != Outcome.FAILED:
@@ -663,9 +740,10 @@ class Engine:
     def _calls_today(self) -> list[SearchRecord]:
         """Today's calls, by the UTC date of the clock."""
         today = self._today()
+        midnight = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
         return [
             record
-            for record in self._storage.search_records()
+            for record in self._storage.search_records(since=midnight)
             if record.at.astimezone(timezone.utc).date() == today
         ]
 
@@ -706,13 +784,26 @@ class Engine:
             note = f"This Brief has ended ({ended.value}). Start a new thread for a new Brief."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
+        paused = self._chat_paused()
+        if paused is not None:
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, paused)))
+            return
         last = thread.last_question
         try:
             reply = self._model.respond(
                 extraction_prompt(thread.draft, last.text if last else None, text, self._today())
             )
             values, vague = read_extraction(reply)
-        except (ModelError, UnreadableReply):
+        except ModelError as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
+            note = (
+                "Travel Scout couldn't reach the model just now, so that message "
+                "wasn't read. Please send it again."
+            )
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        except UnreadableReply as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
             note = "Travel Scout couldn't read that just now. Please send it again."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
@@ -856,8 +947,10 @@ class Engine:
         """The Planner answered a Stretch question. The answer is recorded on
         the question and in the thread. Yes is the Planner's approval of that
         one change: a new version of the running Brief, with the cabin's
-        Stretch raised to cover the points asked about, runs at once. No
-        changes nothing. Raises KeyError if there is no such question."""
+        Stretch raised to cover the points asked about, runs at once. While
+        a newer card waits for approval, Yes is refused with a note and the
+        question stays open, so that card isn't dropped. No changes nothing.
+        Raises KeyError if there is no such question."""
         thread = self._storage.thread(thread_id)
         [question] = [
             q for q in self._storage.stretch_questions(thread_id) if q.number == number
@@ -873,6 +966,17 @@ class Engine:
         running = history.runnable()
         if running is None:
             note = "This Brief has ended, so the question no longer needs an answer."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        pending = thread.card_version
+        if yes and pending is not None and pending != history.approved_version:
+            # A Yes approves a new version made from the running one, which
+            # would leave the newer card behind unapproved and unseen.
+            note = (
+                f"Version {pending} is waiting for your approval, so I can't add "
+                f"the Stretch yet. Approve version {pending} or tell me what to "
+                "change, then answer this question again."
+            )
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
         answer = StretchAnswer.YES if yes else StretchAnswer.NO
@@ -929,12 +1033,35 @@ class Engine:
         views = [self.thread(thread_id) for thread_id in self._storage.thread_ids()]
         return [view for view in reversed(views) if view.owner_id == owner_id]
 
+    def _chat_paused(self) -> str | None:
+        """Why the model can't read the Planner's messages now, if it can't:
+        at the spend cap, or when the spend can't be read. Only reading
+        messages needs the model; the buttons never do."""
+        still = (
+            "Approve, Booked, Stop and Stretch answers still work, and award "
+            "searches keep running."
+        )
+        try:
+            spent = self._spend_meter.spent_this_month_usd()
+        except SpendMeterError:
+            return (
+                "This month's spend couldn't be read, so I can't read new "
+                f"messages until it can. {still}"
+            )
+        if spent < self._spend_cap_usd:
+            return None
+        return (
+            f"This month's spend has reached the ${self._spend_cap_usd:,.2f} cap, "
+            f"so I can't read new messages until next month. {still}"
+        )
+
     def _phrase(self, asks, text: str) -> str:
         """The model words the questions code chose; code's own wording if
         the call fails."""
         try:
             phrased = self._model.respond(question_prompt(asks, text)).strip()
-        except ModelError:
+        except ModelError as e:
+            logger.warning("Wording a question: %s", e)
             phrased = ""
         return phrased or default_question(asks)
 
@@ -966,6 +1093,30 @@ class Engine:
     def proposals(self, brief_id: str) -> list[Proposal]:
         """The Brief's current Proposals, as last built."""
         return self._storage.proposals(brief_id)
+
+
+class _FailureNoting:
+    """Positioning prices that note whether any lookup failed."""
+
+    def __init__(self, prices: PositioningPrices) -> None:
+        self._prices = prices
+        self.failed = False
+
+    def _call(self, look_up, *args):
+        try:
+            return look_up(*args)
+        except PositioningPriceError:
+            self.failed = True
+            raise
+
+    def flight_fares(self, origin, destination, on, travelers):
+        return self._call(self._prices.flight_fares, origin, destination, on, travelers)
+
+    def stay(self, airport, check_in, nights, travelers):
+        return self._call(self._prices.stay, airport, check_in, nights, travelers)
+
+    def train_estimate(self, origin, destination):
+        return self._call(self._prices.train_estimate, origin, destination)
 
 
 def _last_day(brief: Brief) -> date:

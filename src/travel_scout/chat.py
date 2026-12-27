@@ -416,7 +416,10 @@ def read_extraction(reply: str) -> tuple[list[dict], list[dict]]:
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, dict):
-        raise UnreadableReply(reply[:200])
+        # The reason only: the reply may quote the Planner's words.
+        raise UnreadableReply(
+            f"the model's reply ({len(reply)} characters) held no JSON object"
+        )
     values = [v for v in data.get("values") or [] if isinstance(v, dict)]
     vague = [v for v in data.get("vague") or [] if isinstance(v, dict)]
     return values, vague
