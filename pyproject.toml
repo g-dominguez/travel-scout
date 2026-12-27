@@ -8,7 +8,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "pytest-socket"]
+cdk = [
+    "aws-cdk-lib>=2.279.0",
+    "constructs>=10.8.1",
+]
+dev = [
+    "moto[dynamodb]>=5.2.7",
+    "pytest",
+    "pytest-socket",
+]
 
 [build-system]
 requires = ["hatchling"]

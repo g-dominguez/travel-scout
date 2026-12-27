@@ -270,6 +270,10 @@ class Engine:
             if record.at.astimezone(timezone.utc).date() == today
         ]
 
+    def running_brief_ids(self) -> list[str]:
+        """The IDs of Briefs with an approved version that haven't ended."""
+        return [brief_id for brief_id, _ in self._running_briefs()]
+
     def _running_briefs(self) -> list[tuple[str, Brief]]:
         """Each Brief with an approved version, paired with its ID."""
         running = []
