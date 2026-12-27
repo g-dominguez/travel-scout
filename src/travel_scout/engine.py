@@ -6,6 +6,7 @@ It holds no state of its own between calls; everything lives in Storage.
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone
 
+from travel_scout.alerts import decide_alerts
 from travel_scout.brief import Brief, BriefHistory, EndReason
 from travel_scout.ports import (
     AwardSearch,
@@ -51,7 +52,11 @@ class Engine:
         clock: Clock,
         storage: Storage,
         spend_meter: SpendMeter,
+        planner_email: str,
+        app_url: str,
     ) -> None:
+        """`planner_email` is where alerts and summaries go. `app_url` is the
+        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -59,6 +64,8 @@ class Engine:
         self._clock = clock
         self._storage = storage
         self._spend_meter = spend_meter
+        self._planner_email = planner_email
+        self._app_url = app_url.rstrip("/")
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -167,6 +174,28 @@ class Engine:
                 brief, self._storage.award_seats(brief_id), partners, self._today()
             )
             self._storage.save_proposals(brief_id, list(built.proposals))
+
+    def send_alerts(self) -> None:
+        """Email the Planner about each running Brief's Proposals that are new
+        or worth a repeat, and send its weekly summary when one is due.
+        Ended Briefs get neither."""
+        for brief_id, brief in self._running_briefs():
+            decision = decide_alerts(
+                brief,
+                self._storage.proposals(brief_id),
+                self._storage.alert_history(brief_id),
+                now=self._clock.now(),
+                to=self._planner_email,
+                thread_link=self.thread_link(brief_id),
+            )
+            for email in decision.emails:
+                self._mailer.send(email)
+            # Saved only once sent, so a failed send is decided again next time.
+            self._storage.save_alert_history(brief_id, decision.history)
+
+    def thread_link(self, brief_id: str) -> str:
+        """Where the Brief's chat thread is."""
+        return f"{self._app_url}/briefs/{brief_id}"
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():
