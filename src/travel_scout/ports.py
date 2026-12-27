@@ -9,12 +9,15 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from travel_scout.brief import BriefHistory, Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
+
+if TYPE_CHECKING:
+    from travel_scout.alerts import AlertHistory
 
 
 # --- Award source -----------------------------------------------------------
@@ -110,6 +113,8 @@ class Model(Protocol):
 
 @dataclass(frozen=True)
 class Email:
+    """One plain-text email to the Planner."""
+
     to: str
     subject: str
     body: str
@@ -216,4 +221,12 @@ class Storage(Protocol):
 
     def search_picks(self, brief_id: str) -> SearchPicks | None:
         """The Brief's latest search picks, or None if none were made yet."""
+        ...
+
+    def save_alert_history(self, brief_id: str, history: "AlertHistory") -> None:
+        """Replace what the Brief has been alerted about."""
+        ...
+
+    def alert_history(self, brief_id: str) -> "AlertHistory":
+        """What the Brief has been alerted about; empty if nothing yet."""
         ...

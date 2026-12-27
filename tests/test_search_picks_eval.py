@@ -86,6 +86,8 @@ def run_days() -> list[tuple[SearchPicks, list[AwardSearch]]]:
         clock=clock,
         storage=InMemoryStorage(),
         spend_meter=FakeSpendMeter(),
+        planner_email="planner@example.com",
+        app_url="https://travel-scout.example",
     )
     engine.keep_transfer_partners(made_up_partners(FIRST_DAY.date()))
     brief_id = engine.draft(eval_brief())
