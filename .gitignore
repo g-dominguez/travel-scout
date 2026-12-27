@@ -6,3 +6,4 @@ node_modules/
 cdk.out/
 .DS_Store
 CLAUDE.local.md
+.pytest_cache/
