@@ -8,7 +8,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "pytest-socket"]
+cdk = [
+    "aws-cdk-lib>=2.279.0",
+    "constructs>=10.8.1",
+]
+dev = [
+    "moto[dynamodb]>=5.2.7",
+    "pytest",
+    "pytest-socket",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -22,4 +30,7 @@ testpaths = ["tests"]
 # Tests must never hit the network: any socket use fails the test.
 addopts = "--disable-socket --allow-unix-socket"
 filterwarnings = ["ignore:A test tried to use socket:UserWarning"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "infra"]
+
+[tool.uv]
+default-groups = ["dev", "cdk"]

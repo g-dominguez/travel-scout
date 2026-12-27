@@ -1,0 +1,29 @@
+{
+  "partners": [
+    {
+      "card_program": "Chase",
+      "program": "aeroplan",
+      "card_points": 1,
+      "program_points": 1
+    },
+    {
+      "card_program": "Amex",
+      "program": "aeroplan",
+      "card_points": 1,
+      "program_points": 1
+    },
+    {
+      "card_program": "Amex",
+      "program": "flyingblue",
+      "card_points": 1,
+      "program_points": 1
+    },
+    {
+      "card_program": "Capital One",
+      "program": "flyingblue",
+      "card_points": 1,
+      "program_points": 1
+    }
+  ],
+  "last_checked": "2027-01-15"
+}

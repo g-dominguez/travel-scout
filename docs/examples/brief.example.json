@@ -1,0 +1,87 @@
+{
+  "owner_id": "planner-1",
+  "booking_groups": [
+    {
+      "travelers": [
+        "Ana",
+        "Ben"
+      ],
+      "card_programs": [
+        "Amex",
+        "Chase"
+      ],
+      "acceptable_cabins": [
+        "premium economy",
+        "economy"
+      ]
+    },
+    {
+      "travelers": [
+        "Cleo",
+        "Dev"
+      ],
+      "card_programs": [
+        "Capital One"
+      ],
+      "acceptable_cabins": [
+        "premium economy"
+      ]
+    },
+    {
+      "travelers": [
+        "Eli",
+        "Fay"
+      ],
+      "card_programs": [
+        "Amex"
+      ],
+      "acceptable_cabins": [
+        "economy"
+      ]
+    }
+  ],
+  "origin": "NCE",
+  "leave_no_earlier_than": "2027-07-17",
+  "destination": "LAX",
+  "arrive_by": "2027-07-19",
+  "points_limits": [
+    [
+      "premium economy",
+      {
+        "points": 60000,
+        "stretch": 10000
+      }
+    ],
+    [
+      "economy",
+      {
+        "points": 35000,
+        "stretch": 0
+      }
+    ]
+  ],
+  "cash_limit": {
+    "usd": 2500,
+    "stretch_usd": 300
+  },
+  "arrive_by_stretch_days": 0,
+  "origin_reach": {
+    "description": "European hubs reachable from Nice",
+    "airports": [
+      "CDG",
+      "FCO",
+      "MXP"
+    ]
+  },
+  "destination_reach": {
+    "description": "US hubs with a same-day connection to LAX",
+    "airports": [
+      "EWR",
+      "JFK",
+      "SFO"
+    ]
+  },
+  "preferences": [
+    "no red-eyes"
+  ]
+}

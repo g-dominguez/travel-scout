@@ -1,0 +1,251 @@
+"""The Travel Scout stack (ADR 0003): one DynamoDB table and the scheduled
+jobs that call the Engine.
+
+- Search picks: once a day, just after the call budget resets at midnight UTC
+- Searches: every few minutes through the day, within the call budget
+- Build Proposals: every hour; the Engine skips Briefs whose inputs haven't changed
+
+Each job is one Lambda with its own role, granted only what its Engine
+operation touches. The seats.aero and Firecrawl keys stay in Secrets Manager;
+the Lambdas get the secret names and read the values at run time.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import aws_dynamodb as dynamodb
+from aws_cdk import aws_events as events
+from aws_cdk import aws_events_targets as targets
+from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_logs as logs
+from aws_cdk import aws_secretsmanager as secretsmanager
+from constructs import Construct
+
+from travel_scout.bedrock import DEFAULT_MODEL_ID, MODEL_ID_VARIABLE
+from travel_scout.dynamodb import PARTITION_KEY, SORT_KEY, TABLE_VARIABLE, TTL_ATTRIBUTE
+from travel_scout.hosted import (
+    APP_URL_VARIABLE,
+    FIRECRAWL_SECRET_VARIABLE,
+    PLANNER_EMAIL_VARIABLE,
+    SEATS_AERO_SECRET_VARIABLE,
+)
+
+SOURCE = Path(__file__).resolve().parent.parent / "src"
+
+# Cross-Region inference profile IDs start with a geography, e.g. "us.".
+PROFILE_GEOGRAPHIES = ("us", "eu", "apac", "jp", "au", "ca", "us-gov", "global")
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What the stack is configured with, from CDK context (see cdk.json)."""
+
+    seats_aero_secret_name: str = "travel-scout/seats-aero-api-key"
+    firecrawl_secret_name: str = "travel-scout/firecrawl-api-key"
+    model_id: str = DEFAULT_MODEL_ID
+    planner_email: str = ""
+    app_url: str = ""
+    search_every_minutes: int = 2
+    build_proposals_every_minutes: int = 60
+
+    @classmethod
+    def from_context(cls, node) -> "Settings":
+        def get(key: str, default):
+            value = node.try_get_context(key)
+            return default if value is None else type(default)(value)
+
+        d = cls()
+        return cls(
+            seats_aero_secret_name=get("seatsAeroSecretName", d.seats_aero_secret_name),
+            firecrawl_secret_name=get("firecrawlSecretName", d.firecrawl_secret_name),
+            model_id=get("modelId", d.model_id),
+            planner_email=get("plannerEmail", d.planner_email),
+            app_url=get("appUrl", d.app_url),
+            search_every_minutes=get("searchEveryMinutes", d.search_every_minutes),
+            build_proposals_every_minutes=get(
+                "buildProposalsEveryMinutes", d.build_proposals_every_minutes
+            ),
+        )
+
+
+class TravelScoutStack(Stack):
+    def __init__(
+        self, scope: Construct, construct_id: str, *, settings: Settings, **kwargs
+    ) -> None:
+        super().__init__(scope, construct_id, **kwargs)
+
+        self.table = dynamodb.Table(
+            self,
+            "Table",
+            partition_key=dynamodb.Attribute(
+                name=PARTITION_KEY, type=dynamodb.AttributeType.STRING
+            ),
+            sort_key=dynamodb.Attribute(name=SORT_KEY, type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            time_to_live_attribute=TTL_ATTRIBUTE,
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+            # Briefs and the search record outlive the stack.
+            removal_policy=RemovalPolicy.RETAIN,
+        )
+
+        seats_aero_key = secretsmanager.Secret.from_secret_name_v2(
+            self, "SeatsAeroApiKey", settings.seats_aero_secret_name
+        )
+        firecrawl_key = secretsmanager.Secret.from_secret_name_v2(
+            self, "FirecrawlApiKey", settings.firecrawl_secret_name
+        )
+
+        code = lambda_.Code.from_asset(
+            str(SOURCE), exclude=["**/__pycache__", "**/*.pyc", "*.egg-info"]
+        )
+        environment = {
+            TABLE_VARIABLE: self.table.table_name,
+            SEATS_AERO_SECRET_VARIABLE: settings.seats_aero_secret_name,
+            FIRECRAWL_SECRET_VARIABLE: settings.firecrawl_secret_name,
+            MODEL_ID_VARIABLE: settings.model_id,
+            PLANNER_EMAIL_VARIABLE: settings.planner_email,
+            APP_URL_VARIABLE: settings.app_url,
+        }
+
+        def job(
+            name: str,
+            handler: str,
+            description: str,
+            timeout_minutes: int,
+            max_wait_minutes: int,
+        ):
+            log_group = logs.LogGroup(
+                self,
+                f"{name}Logs",
+                retention=logs.RetentionDays.ONE_MONTH,
+                removal_policy=RemovalPolicy.DESTROY,
+            )
+            function = lambda_.Function(
+                self,
+                name,
+                description=description,
+                runtime=lambda_.Runtime.PYTHON_3_13,
+                architecture=lambda_.Architecture.ARM_64,
+                code=code,
+                handler=f"travel_scout.handlers.{handler}",
+                memory_size=512,
+                timeout=Duration.minutes(timeout_minutes),
+                environment=environment,
+                log_group=log_group,
+                # One run at a time, so two runs can't both spend the same
+                # calls from the budget.
+                reserved_concurrent_executions=1,
+                # A failed run isn't retried; the next scheduled run tries again.
+                retry_attempts=0,
+                # A run that waits behind another longer than this is dropped
+                # rather than piling up.
+                max_event_age=Duration.minutes(max_wait_minutes),
+            )
+            self._grant_table(function)
+            return function
+
+        self.pick_searches = job(
+            "PickSearches",
+            "pick_searches",
+            "Travel Scout - picks each running Brief's searches for the day",
+            timeout_minutes=10,
+            max_wait_minutes=60,
+        )
+        self._grant_model(self.pick_searches, settings.model_id)
+
+        self.run_searches = job(
+            "RunSearches",
+            "run_searches",
+            "Travel Scout - runs due award searches within the call budget",
+            timeout_minutes=5,
+            max_wait_minutes=1,
+        )
+        seats_aero_key.grant_read(self.run_searches)
+
+        self.build_proposals = job(
+            "BuildProposals",
+            "build_proposals",
+            "Travel Scout - builds Proposals and prices Positioning",
+            timeout_minutes=15,
+            max_wait_minutes=30,
+        )
+        self._grant_model(self.build_proposals, settings.model_id)
+        # Positioning tries award flights before cash fares.
+        seats_aero_key.grant_read(self.build_proposals)
+        firecrawl_key.grant_read(self.build_proposals)
+
+        events.Rule(
+            self,
+            "PickSearchesDaily",
+            description="Travel Scout - search picks once a day after midnight UTC",
+            schedule=events.Schedule.cron(minute="5", hour="0"),
+            targets=[targets.LambdaFunction(self.pick_searches, retry_attempts=0)],
+        )
+        events.Rule(
+            self,
+            "RunSearchesThroughTheDay",
+            description="Travel Scout - due searches through the day",
+            schedule=events.Schedule.rate(Duration.minutes(settings.search_every_minutes)),
+            targets=[targets.LambdaFunction(self.run_searches, retry_attempts=0)],
+        )
+        events.Rule(
+            self,
+            "BuildProposalsRegularly",
+            description="Travel Scout - rebuild Proposals when results change",
+            schedule=events.Schedule.rate(
+                Duration.minutes(settings.build_proposals_every_minutes)
+            ),
+            targets=[targets.LambdaFunction(self.build_proposals, retry_attempts=0)],
+        )
+
+        CfnOutput(self, "TableName", value=self.table.table_name)
+        for name, function in (
+            ("PickSearchesFunction", self.pick_searches),
+            ("RunSearchesFunction", self.run_searches),
+            ("BuildProposalsFunction", self.build_proposals),
+        ):
+            CfnOutput(self, name, value=function.function_name)
+            CfnOutput(self, f"{name}Logs", value=function.log_group.log_group_name)
+
+    def _grant_table(self, function: lambda_.Function) -> None:
+        """Only the calls the DynamoDB adapter makes."""
+        function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
+                resources=[self.table.table_arn],
+            )
+        )
+
+    def _grant_model(self, function: lambda_.Function, model_id: str) -> None:
+        """InvokeModel (which the Converse API uses) on the configured model.
+        Through an inference profile, the foundation model may be called in
+        any Region the profile routes to, but only through that profile."""
+        geography, _, base_model = model_id.partition(".")
+        if geography not in PROFILE_GEOGRAPHIES:
+            function.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["bedrock:InvokeModel"],
+                    resources=[
+                        f"arn:{self.partition}:bedrock:{self.region}::foundation-model/{model_id}"
+                    ],
+                )
+            )
+            return
+        profile_arn = (
+            f"arn:{self.partition}:bedrock:{self.region}:{self.account}:"
+            f"inference-profile/{model_id}"
+        )
+        function.add_to_role_policy(
+            iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=[profile_arn])
+        )
+        function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel"],
+                resources=[f"arn:{self.partition}:bedrock:*::foundation-model/{base_model}"],
+                conditions={"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
+            )
+        )
