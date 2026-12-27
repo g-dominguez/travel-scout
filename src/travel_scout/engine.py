@@ -9,6 +9,7 @@ from datetime import date, timedelta, timezone
 from travel_scout.brief import Brief, BriefHistory, EndReason
 from travel_scout.ports import (
     AwardSearch,
+    AwardSeat,
     AwardSource,
     AwardSourceError,
     Clock,
@@ -20,8 +21,14 @@ from travel_scout.ports import (
     SpendMeter,
     Storage,
 )
-from travel_scout.proposal import Proposal
-from travel_scout.proposal_builder import build_proposals
+from travel_scout.positioning import PositioningPricer, SavedPrices, choose_positioning
+from travel_scout.proposal import PositioningPart, Proposal
+from travel_scout.proposal_builder import (
+    BuiltProposals,
+    build_proposals,
+    needs_positioning,
+    with_positioning,
+)
 from travel_scout.transfer_partners import TransferPartnerList
 
 NO_TRANSFER_PARTNERS = (
@@ -163,10 +170,80 @@ class Engine:
         if partners is None:
             return
         for brief_id, brief in self._running_briefs():
-            built = build_proposals(
-                brief, self._storage.award_seats(brief_id), partners, self._today()
+            seats = self._storage.award_seats(brief_id)
+            inputs = (brief, seats, partners)
+            if self._storage.build_inputs(brief_id) == inputs:
+                continue  # nothing changed: no model call, no prices
+            built = build_proposals(brief, seats, partners, self._today())
+            built = with_positioning(
+                brief, built, self._positioning(brief_id, brief, built, partners)
             )
             self._storage.save_proposals(brief_id, list(built.proposals))
+            self._storage.save_build_inputs(brief_id, inputs)
+
+    def _positioning(
+        self,
+        brief_id: str,
+        brief: Brief,
+        built: BuiltProposals,
+        partners: TransferPartnerList,
+    ) -> dict[int, tuple[PositioningPart, ...]]:
+        """Positioning for each Proposal that made the list and needs it. The
+        model chooses what to price, once per build."""
+        needing = [
+            (i, p) for i, p in enumerate(built.proposals) if needs_positioning(brief, p)
+        ]
+        if not needing:
+            return {}
+        picks = choose_positioning(self._model, brief, [p for _, p in needing])
+        pricer = PositioningPricer(
+            brief,
+            SavedPrices(self._positioning_prices, self._storage, self._clock),
+            lambda origin, destination, day: self._award_flights(
+                brief_id, brief, origin, destination, day
+            ),
+            partners,
+        )
+        return {
+            i: pricer.parts(proposal, pick)
+            for (i, proposal), pick in zip(needing, picks)
+        }
+
+    def _award_flights(
+        self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
+    ) -> list[AwardSeat]:
+        """Award seats for a Positioning flight, if the Brief's share of
+        today's calls allows. The call is recorded like any other search."""
+        share = self.call_share(brief_id)
+        if share.used_today >= share.calls_a_day or len(self._calls_today()) >= DAILY_CALLS:
+            return []
+        search = AwardSearch(
+            origin=origin,
+            destination=destination,
+            first_date=day,
+            last_date=day,
+            cabins=frozenset(
+                cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
+            ),
+        )
+        at = self._clock.now()
+        try:
+            seats = self._award_source.search(search)
+        except AwardSourceError:
+            self._storage.record_search(
+                SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
+            )
+            return []
+        self._storage.record_search(
+            SearchRecord(
+                brief_id,
+                search,
+                at,
+                outcome=Outcome.SEATS if seats else Outcome.NO_SEATS,
+                seats_found=len(seats),
+            )
+        )
+        return seats
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():

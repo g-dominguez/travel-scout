@@ -204,6 +204,7 @@ def to_award_seat(item: dict, trip: dict, cabin: Cabin, departs_on: date) -> Awa
     origin = trip.get("OriginAirport") or route.get("OriginAirport", "")
     destination = trip.get("DestinationAirport") or route.get("DestinationAirport", "")
     departs_at = trip.get("DepartsAt")
+    arrives_at = trip.get("ArrivesAt")
 
     return AwardSeat(
         program=item.get("Source") or route.get("Source", ""),
@@ -217,6 +218,7 @@ def to_award_seat(item: dict, trip: dict, cabin: Cabin, departs_on: date) -> Awa
         seats_left=int(trip.get("RemainingSeats") or 0) or None,
         # seats.aero marks times with Z, but they're local to each airport
         departs_at=departs_at.removesuffix("Z") if departs_at else None,
+        arrives_at=arrives_at.removesuffix("Z") if arrives_at else None,
         airlines=trip.get("Carriers") or "",
         flight_numbers=trip.get("FlightNumbers"),
         stops=int(trip.get("Stops") or 0),
