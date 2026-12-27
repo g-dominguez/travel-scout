@@ -11,6 +11,8 @@ from travel_scout.ports import (
     AwardSeat,
     AwardSourceError,
     Email,
+    Fare,
+    PositioningPriceError,
     ModelError,
     Price,
     SearchPicks,
@@ -57,25 +59,36 @@ class FakeAwardSource:
 
 
 class FakePositioningPrices:
-    """Prices from dictionaries keyed by the call's arguments. Missing means None."""
+    """Prices from dictionaries keyed by route and day. Missing means none
+    found. Records each call in `calls`. Set `failing` to fail every call."""
 
     def __init__(
         self,
-        fares: dict[tuple, Price] | None = None,
+        fares: dict[tuple, list[Fare]] | None = None,
         stays: dict[tuple, Price] | None = None,
         trains: dict[tuple, Price] | None = None,
     ) -> None:
-        self._fares = fares or {}
-        self._stays = stays or {}
-        self._trains = trains or {}
+        self._fares = fares or {}  # (origin, destination, on)
+        self._stays = stays or {}  # (airport, check_in, nights)
+        self._trains = trains or {}  # (origin, destination)
+        self.calls: list[tuple] = []
+        self.failing = False
 
-    def flight_fare(self, origin, destination, on) -> Price | None:
-        return self._fares.get((origin, destination, on))
+    def _call(self, *call) -> None:
+        self.calls.append(call)
+        if self.failing:
+            raise PositioningPriceError("made-up outage")
 
-    def stay(self, city, check_in, nights) -> Price | None:
-        return self._stays.get((city, check_in, nights))
+    def flight_fares(self, origin, destination, on, travelers) -> list[Fare]:
+        self._call("flight_fares", origin, destination, on, travelers)
+        return list(self._fares.get((origin, destination, on), []))
+
+    def stay(self, airport, check_in, nights, travelers) -> Price | None:
+        self._call("stay", airport, check_in, nights, travelers)
+        return self._stays.get((airport, check_in, nights))
 
     def train_estimate(self, origin, destination) -> Price | None:
+        self._call("train_estimate", origin, destination)
         return self._trains.get((origin, destination))
 
 
@@ -139,6 +152,8 @@ class InMemoryStorage:
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
+        self._build_inputs: dict[str, object] = {}
+        self._positioning_prices: dict[tuple, tuple[object, datetime]] = {}
         self._search_picks: dict[str, SearchPicks] = {}
         self._alert_histories: dict[str, AlertHistory] = {}
 
@@ -179,6 +194,20 @@ class InMemoryStorage:
 
     def search_records(self) -> list[SearchRecord]:
         return list(self._search_records)
+
+    def save_build_inputs(self, brief_id: str, inputs: object) -> None:
+        self._build_inputs[brief_id] = inputs
+
+    def build_inputs(self, brief_id: str) -> object | None:
+        return self._build_inputs.get(brief_id)
+
+    def save_positioning_price(
+        self, key: tuple, value: object, saved_at: datetime
+    ) -> None:
+        self._positioning_prices[key] = (value, saved_at)
+
+    def positioning_price(self, key: tuple) -> tuple[object, datetime] | None:
+        return self._positioning_prices.get(key)
 
     def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
         self._search_picks[brief_id] = picks

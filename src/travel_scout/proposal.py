@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import Enum
 
 from travel_scout.brief import Cabin
 from travel_scout.money import Money
@@ -96,6 +97,65 @@ class SeatCount:
         return f"{where}: {self.left} left, need {self.needed}{tight}"
 
 
+class PartKind(Enum):
+    FLIGHT = "flight"
+    TRAIN = "train"
+    STAY = "stay"
+
+
+@dataclass(frozen=True)
+class PositioningPart:
+    """One piece of Positioning: a flight or train to or from the award
+    flight, or extra nights waiting for it. Costs cover every Traveler."""
+
+    kind: PartKind
+    origin: str  # for a stay, where it is
+    destination: str  # for a stay, the same as `origin`
+    on: date  # the travel day, or the first night of a stay
+    cost: Money | None  # None when no price was found
+    sources: tuple[str, ...] = ()  # links the cost was read from
+    nights: int = 0  # stays only
+    labels: tuple[str, ...] = ()  # e.g. "separate tickets", "estimate", "award"
+    departs_at: str | None = None  # local times, flights only
+    arrives_at: str | None = None
+    flight_numbers: str | None = None
+    choices: tuple["GroupChoice", ...] = ()  # an award flight: what each group books
+
+    @property
+    def points(self) -> int:
+        """Points for every Traveler, when the flight is an award."""
+        return sum(c.points_per_seat * c.seats for c in self.choices)
+
+    @property
+    def what(self) -> str:
+        """E.g. "JFK to LAX flight on Sun 18 Jul 2027" or "2 extra nights near FCO"."""
+        day = f"{self.on:%a} {self.on.day} {self.on:%b %Y}"
+        if self.kind == PartKind.STAY:
+            nights = f"{self.nights} extra night{'s' if self.nights != 1 else ''}"
+            return f"{nights} near {self.origin} from {day}"
+        return f"{self.origin} to {self.destination} {self.kind.value} on {day}"
+
+    @property
+    def text(self) -> str:
+        """E.g. "JFK to LAX flight on Sun 18 Jul 2027, separate tickets: $1,200
+        (source: https://...)"."""
+        labels = "".join(f", {label}" for label in self.labels)
+        if self.cost is None:
+            cost = "no price found"
+        else:
+            cost = _money(self.cost)
+            if self.points:
+                cost = f"{self.points:,} points + {cost}"
+        sources = f" (source: {', '.join(self.sources)})" if self.sources else ""
+        return f"{self.what}{labels}: {cost}{sources}"
+
+
+def _money(money: Money) -> str:
+    if money.currency == "USD":
+        return f"${money.amount:,.0f}"
+    return f"{money.amount:,.0f} {money.currency}"
+
+
 @dataclass(frozen=True)
 class Proposal:
     origin: str
@@ -109,6 +169,8 @@ class Proposal:
     labels: tuple[str, ...] = ()  # e.g. "stretched", "over Cash Limit"
     cash_limit_status: str | None = None  # e.g. "about $150 over"
     seats: tuple[SeatCount, ...] = ()  # one per cabin and program booked
+    arrives_at: str | None = None  # local time at the destination
+    positioning: tuple[PositioningPart, ...] = ()  # in travel order
 
     @property
     def copy_for_the_group(self) -> str:
@@ -169,14 +231,30 @@ class Proposal:
 
     @property
     def points(self) -> int:
-        """Points for every Traveler's seat combined."""
-        return sum(c.points_per_seat * c.seats for c in self.choices)
+        """Points for every Traveler's seat combined, award Positioning included."""
+        award = sum(c.points_per_seat * c.seats for c in self.choices)
+        return award + sum(part.points for part in self.positioning)
 
     @property
     def cash(self) -> Money | None:
-        """Taxes and fees for every Traveler combined. None when some are
-        unknown or they come in more than one currency."""
-        return total_taxes(self.choices)
+        """Taxes and fees plus Positioning, for every Traveler combined. None
+        when some part is unknown or they come in more than one currency."""
+        parts = [total_taxes(self.choices), *(p.cost for p in self.positioning)]
+        if None in parts or len({p.currency for p in parts}) > 1:
+            return None
+        return Money(sum(p.amount for p in parts), parts[0].currency)
+
+    @property
+    def cash_lines(self) -> tuple[str, ...]:
+        """Each part of the cash cost on its own line: taxes and fees, then
+        each piece of Positioning in travel order."""
+        taxes = total_taxes(self.choices)
+        lines = [
+            "Award taxes and fees: "
+            + (_money(taxes) if taxes else "not given for every seat")
+        ]
+        lines.extend(part.text for part in self.positioning)
+        return tuple(lines)
 
 
 def total_taxes(choices: Sequence[GroupChoice]) -> Money | None:

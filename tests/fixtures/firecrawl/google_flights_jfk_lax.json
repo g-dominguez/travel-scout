@@ -1,0 +1,51 @@
+{
+  "success": true,
+  "data": {
+    "alexandria": [
+      {
+        "provider": "flights-google-com",
+        "capability": "flights/search_flights",
+        "creditsCost": 5,
+        "data": {
+          "flights": [
+            {
+              "origin": "JFK",
+              "destination": "LAX",
+              "price": {"amount": 1200, "currency": "USD"},
+              "stops": 0,
+              "segments": [
+                {"airline": "ZZ", "flight_number": "401", "origin": "JFK", "destination": "LAX",
+                 "departure_local": "2027-07-18T19:30:00", "arrival_local": "2027-07-18T22:45:00"}
+              ]
+            },
+            {
+              "origin": "JFK",
+              "destination": "LAX",
+              "price": {"amount": 980, "currency": "USD"},
+              "stops": 1,
+              "segments": [
+                {"airline": "QQ", "flight_number": "12", "origin": "JFK", "destination": "ORD",
+                 "departure_local": "2027-07-18T15:00:00", "arrival_local": "2027-07-18T17:00:00"},
+                {"airline": "QQ", "flight_number": "88", "origin": "ORD", "destination": "LAX",
+                 "departure_local": "2027-07-18T18:30:00", "arrival_local": "2027-07-18T21:10:00"}
+              ]
+            },
+            {
+              "origin": "JFK",
+              "destination": "LAX",
+              "price": {"amount": 700, "currency": "EUR"},
+              "stops": 0,
+              "segments": [
+                {"airline": "ZZ", "flight_number": "403", "origin": "JFK", "destination": "LAX",
+                 "departure_local": "2027-07-18T21:00:00", "arrival_local": "2027-07-19T00:10:00"}
+              ]
+            }
+          ],
+          "price_scope": "one_way_total",
+          "search_url": "https://www.google.com/travel/flights?tfs=made-up"
+        }
+      }
+    ],
+    "creditsCost": 5
+  }
+}
