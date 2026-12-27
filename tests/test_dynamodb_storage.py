@@ -48,6 +48,7 @@ from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 from briefs import europe_brief, solo_brief
 
 TABLE = "travel-scout-test"
+EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -244,7 +245,7 @@ def test_the_search_record_comes_back_oldest_first_whatever_order_it_was_added(
     for record in (later, earlier, same_time):
         storage(client).record_search(record)
 
-    records = storage(client).search_records()
+    records = storage(client).search_records(since=EPOCH)
     assert records[0] == earlier
     assert set(records[1:]) == {later, same_time}
 
@@ -263,7 +264,47 @@ def test_a_day_of_searches_comes_back_whole_and_in_order(client):
     for record in records:
         storage(client).record_search(record)
 
-    assert storage(client).search_records() == records
+    assert storage(client).search_records(since=EPOCH) == records
+
+
+def test_only_searches_made_since_the_time_asked_come_back(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    midnight = datetime(2027, 2, 1, tzinfo=UTC)
+    last_month = SearchRecord("b1", made_up_search(), noon - timedelta(days=30), Outcome.SEATS, 1)
+    yesterday = SearchRecord("b1", made_up_search(), midnight - timedelta(microseconds=1), Outcome.NO_SEATS)
+    at_midnight = SearchRecord("b1", made_up_search(), midnight, Outcome.NO_SEATS)
+    today = SearchRecord("b2", made_up_search(), noon, Outcome.FAILED)
+    for record in (last_month, yesterday, at_midnight, today):
+        storage(client).record_search(record)
+
+    assert storage(client).search_records(since=midnight) == [at_midnight, today]
+    assert storage(client).search_records(since=EPOCH) == [
+        last_month, yesterday, at_midnight, today
+    ]
+
+
+def test_one_storage_answers_a_later_and_then_an_earlier_since(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    old = SearchRecord("b1", made_up_search(), noon - timedelta(days=3), Outcome.SEATS, 1)
+    new = SearchRecord("b1", made_up_search(), noon, Outcome.NO_SEATS)
+    reader = storage(client)
+    reader.record_search(old)
+    reader.record_search(new)
+
+    assert reader.search_records(since=noon - timedelta(hours=1)) == [new]
+    assert reader.search_records(since=noon - timedelta(days=7)) == [old, new]
+    assert reader.search_records(since=noon - timedelta(hours=1)) == [new]
+
+
+def test_a_search_record_expires_once_no_caller_reads_that_far_back(client):
+    # DynamoDB's TTL removes it; no query reads back past SEARCH_RECORDS_KEPT.
+    from travel_scout.dynamodb import SEARCH_RECORDS_KEPT, TTL_ATTRIBUTE
+
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    storage(client).record_search(SearchRecord("b1", made_up_search(), noon, Outcome.SEATS, 1))
+
+    [item] = client.scan(TableName=TABLE)["Items"]
+    assert int(item[TTL_ATTRIBUTE]["N"]) == int((noon + SEARCH_RECORDS_KEPT).timestamp())
 
 
 def test_search_picks_are_none_until_saved_then_the_latest_comes_back(client):
@@ -434,12 +475,12 @@ def test_one_storage_sees_searches_another_recorded_after_its_first_read(client)
     )
     reader = storage(client)
     reader.record_search(first)
-    assert reader.search_records() == [first]
+    assert reader.search_records(since=EPOCH) == [first]
 
     storage(client).record_search(second)
 
-    assert reader.search_records() == [first, second]
-    assert reader.search_records() == [first, second]
+    assert reader.search_records(since=EPOCH) == [first, second]
+    assert reader.search_records(since=EPOCH) == [first, second]
 
 
 def test_a_search_recorded_late_with_an_earlier_time_still_comes_back_in_order(
@@ -454,11 +495,11 @@ def test_a_search_recorded_late_with_an_earlier_time_still_comes_back_in_order(
     )
     reader = storage(client)
     reader.record_search(recorded_first)
-    assert reader.search_records() == [recorded_first]
+    assert reader.search_records(since=EPOCH) == [recorded_first]
 
     storage(client).record_search(started_first)
 
-    assert reader.search_records() == [started_first, recorded_first]
+    assert reader.search_records(since=EPOCH) == [started_first, recorded_first]
 
 
 def made_up_thread():

@@ -103,7 +103,7 @@ def _show(engine: Engine, brief_id: str, out) -> None:
                 file=out,
             )
     records = engine.search_record(brief_id)
-    print(f"Searches recorded: {len(records)}", file=out)
+    print(f"Searches recorded in the last 14 days: {len(records)}", file=out)
     for record in records[-5:]:
         print(
             f"- {record.at:%Y-%m-%d %H:%M} UTC {record.search.origin} to "

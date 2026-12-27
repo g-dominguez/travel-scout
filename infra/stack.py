@@ -241,7 +241,7 @@ class TravelScoutStack(Stack):
             targets=[targets.LambdaFunction(self.build_proposals, retry_attempts=0)],
         )
 
-        add_chat(
+        self.chat = add_chat(
             self,
             settings=settings,
             web=self.web,
@@ -262,7 +262,8 @@ class TravelScoutStack(Stack):
             ),
             alarm_email=settings.planner_email,
             table=self.table,
-            metered=[self.pick_searches, self.build_proposals],
+            # The chat stops reading messages with the model at the cap.
+            metered=[self.pick_searches, self.build_proposals, self.chat],
             firecrawl_users=[self.build_proposals],
         )
 

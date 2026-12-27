@@ -219,8 +219,10 @@ class InMemoryStorage:
     def record_search(self, record: SearchRecord) -> None:
         self._search_records.append(record)
 
-    def search_records(self) -> list[SearchRecord]:
-        return list(self._search_records)
+    def search_records(self, since: datetime) -> list[SearchRecord]:
+        return sorted(
+            (r for r in self._search_records if r.at >= since), key=lambda r: r.at
+        )
 
     def save_build_inputs(self, brief_id: str, inputs: object) -> None:
         self._build_inputs[brief_id] = inputs

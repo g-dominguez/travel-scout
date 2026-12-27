@@ -191,3 +191,40 @@ def test_a_weekly_summary_goes_out_when_there_are_no_proposals_at_all():
     [summary] = a_week_on.emails
     assert "Nothing new this week." in summary.body
     assert "No Proposals on the list now. The Brief is still running." in summary.body
+
+
+def unnumbered(program: str, airlines: str = "XX") -> Proposal:
+    """A Nice to LAX Proposal on a flight the source gave no numbers for."""
+    p = proposal(flight=None)
+    choice = replace(p.choices[0], program=program)
+    return replace(p, choices=(choice,), airlines=airlines,
+                   seats=(SeatCount(PE, program, left=9, needed=6),))
+
+
+def test_flights_without_flight_numbers_on_different_programs_are_each_alerted():
+    decision = decide([unnumbered("aeroplan"), unnumbered("flyingblue")])
+
+    [email] = decision.emails
+    assert email.body.count("New:") == 2
+
+    later = decide([unnumbered("aeroplan"), unnumbered("flyingblue", airlines="YY")],
+                   decision.history)
+    [email] = later.emails
+    assert email.body.count("New:") == 1
+
+
+def test_a_flight_without_numbers_alerted_under_the_old_key_is_not_alerted_again():
+    # Alert histories stored before the key held the program and airlines.
+    old_key = ("NCE", "LAX", date(2027, 7, 18), None, "2027-07-18T10:00:00")
+    from travel_scout.alerts import AlertedFlight
+
+    history = AlertHistory(
+        flights={old_key: AlertedFlight(330_000, usd("600"))}, started=MONDAY
+    )
+
+    decision = decide([unnumbered("aeroplan")], history, now=MONDAY + timedelta(hours=1))
+
+    assert decision.emails == ()
+    assert old_key not in decision.history.flights
+    again = decide([unnumbered("aeroplan")], decision.history, now=MONDAY + timedelta(hours=2))
+    assert again.emails == ()

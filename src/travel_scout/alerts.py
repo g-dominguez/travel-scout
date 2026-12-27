@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from travel_scout.brief import Brief
 from travel_scout.money import Money
 from travel_scout.ports import Email
-from travel_scout.proposal import Proposal
+from travel_scout.proposal import Proposal, unnumbered_flight
 
 SUMMARY_EVERY = timedelta(days=7)
 
@@ -16,8 +16,23 @@ FlightKey = tuple[str, str, date, str | None, str | None]
 
 
 def flight_key(proposal: Proposal) -> FlightKey:
-    """What makes two Proposals the same flight."""
+    """What makes two Proposals the same flight. Without flight numbers, the
+    program and airlines take their place, as the builder keeps such
+    flights apart by them."""
     p = proposal
+    flight = p.flight_numbers
+    if not flight:
+        programs, airlines = unnumbered_flight(p)
+        flight = f"no flight numbers: {programs}, airlines {airlines or 'not given'}"
+    return (p.origin, p.destination, p.departs_on, flight, p.departs_at)
+
+
+def _old_flight_key(proposal: Proposal) -> FlightKey | None:
+    """The key a flight without numbers had before the program and airlines
+    were in it, as alert histories stored then hold it."""
+    p = proposal
+    if p.flight_numbers:
+        return None
     return (p.origin, p.destination, p.departs_on, p.flight_numbers, p.departs_at)
 
 
@@ -65,6 +80,12 @@ def decide_alerts(
     for p in proposals:
         key = flight_key(p)
         last = history.flights.get(key)
+        old_key = _old_flight_key(p)
+        if last is None and old_key in history.flights and old_key in flights:
+            # Moved to the new key once; another program's flight that
+            # shared the old key is then new.
+            last = history.flights[old_key]
+            del flights[old_key]
         reason = _reason_to_alert(p, last)
         if reason:
             alerts.append((reason, p))

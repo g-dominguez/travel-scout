@@ -601,3 +601,32 @@ def test_a_proposal_that_needs_no_positioning_drops_one_it_beats_that_does():
     result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
 
     assert flights(result) == ["XX100"]
+
+
+def test_flights_without_flight_numbers_on_different_programs_or_airlines_get_their_own_ids():
+    from travel_scout.proposal import proposal_id
+
+    unnumbered = dict(flight_numbers=None, cabin=PE, points_per_seat=40_000)
+    seats = [
+        seat(program="aeroplan", airlines="XX", **unnumbered),
+        seat(program="flyingblue", airlines="XX", **unnumbered),
+        seat(program="aeroplan", airlines="YY", **unnumbered),
+    ]
+    solo_pe = replace(
+        solo_brief(),
+        origin="NCE",
+        destination="LAX",
+        leave_no_earlier_than=date(2027, 7, 17),
+        arrive_by=date(2027, 7, 19),
+        booking_groups=(
+            BookingGroup(("Gus",), frozenset({AMEX}), acceptable_cabins=(PE,)),
+        ),
+        points_limits={PE: solo_brief().points_limits[J]},
+    )
+
+    result = build_proposals(
+        solo_pe, seats, partners((AMEX, "aeroplan"), (AMEX, "flyingblue")), TODAY
+    )
+
+    assert len(result.proposals) == 3
+    assert len({proposal_id(p) for p in result.proposals}) == 3

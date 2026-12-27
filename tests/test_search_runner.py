@@ -237,3 +237,35 @@ def test_a_stretch_on_arrive_by_keeps_the_brief_running_until_it_too_has_passed(
 
     assert setup.engine.ended_because(brief_id) == EndReason.ARRIVE_BY_PASSED
     assert len(setup.award_source.searches) == 1
+
+
+def test_without_picks_the_route_search_runs_from_today_to_the_last_day_with_its_stretch():
+    brief = replace(
+        solo_brief(),
+        leave_no_earlier_than=date(2027, 1, 20),
+        arrive_by=date(2027, 3, 6),
+        arrive_by_stretch_days=2,
+    )
+    setup = Setup()  # 1 Feb 2027, after "leave no earlier than"
+    setup.running(brief)
+
+    setup.run(1)
+
+    [search] = setup.award_source.searches
+    assert (search.first_date, search.last_date) == (date(2027, 2, 1), date(2027, 3, 8))
+
+
+def test_seats_gone_from_todays_route_search_are_not_kept_from_yesterdays():
+    brief = replace(solo_brief(), leave_no_earlier_than=date(2027, 1, 20))
+    setup = Setup(seats=[made_up_seat()])
+    brief_id = setup.running(brief)
+    setup.run(1)
+    setup.engine.build_proposals()
+    assert len(setup.engine.proposals(brief_id)) == 1
+
+    setup.clock.advance(timedelta(days=1))
+    setup.award_source.seats_gone()
+    setup.run(1)
+    setup.engine.build_proposals()
+
+    assert setup.engine.proposals(brief_id) == []

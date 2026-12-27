@@ -143,10 +143,11 @@ class WebApp(Construct):
 
 def add_chat(
     stack, *, settings, web: WebApp, code, environment: dict, seats_aero_key
-) -> None:
+) -> lambda_.Function:
     """The login, the chat API and the page's files, added to the stack.
     `seats_aero_key` is the seats.aero secret: opening a Proposal rechecks
-    its seats."""
+    its seats. Returns the chat Lambda, which the spend cap meters: it stops
+    calling the model at the cap."""
     web_dist = Path(settings.web_dist) if settings.web_dist else WEB_DIST
     if not (web_dist / "index.html").exists():
         raise FileNotFoundError(
@@ -303,3 +304,4 @@ def add_chat(
     CfnOutput(stack, "LoginUrl", value=domain.base_url())
     CfnOutput(stack, "ChatFunction", value=function.function_name)
     CfnOutput(stack, "ChatFunctionLogs", value=log_group.log_group_name)
+    return function
