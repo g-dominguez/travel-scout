@@ -4,11 +4,17 @@ labeled Proposals for a Brief. No model is involved in these rules."""
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from travel_scout.brief import BookingGroup, Brief
 from travel_scout.ports import AwardSeat
-from travel_scout.proposal import GroupChoice, Proposal, SeatCount
+from travel_scout.proposal import (
+    CheaperCabin,
+    GroupChoice,
+    Proposal,
+    SeatCount,
+    total_taxes,
+)
 from travel_scout.transfer_partners import TransferPartnerList
 
 
@@ -41,10 +47,16 @@ def build_proposals(
                 points_per_seat=seat.points_per_seat,
                 taxes_per_seat=seat.taxes_per_seat,
                 seats=len(group.travelers),
+                cheaper=_cheaper_cabin(brief.booking_groups, picked, options, index),
+                transfers=transfer_partners.transfers_to(seat.program, group.card_programs),
+                mixed_cabin_pct=seat.mixed_cabin_pct,
+                last_seen=seat.last_seen,
+                booking_link=seat.booking_link,
             )
-            for group, seat in zip(brief.booking_groups, picked)
+            for index, (group, seat) in enumerate(zip(brief.booking_groups, picked))
         ]
         first = flight_seats[0]
+        cash = _cash(choices)
         proposals.append(
             Proposal(
                 origin=first.origin,
@@ -54,7 +66,9 @@ def build_proposals(
                 departs_at=first.departs_at,
                 flight_numbers=first.flight_numbers,
                 stops=first.stops,
-                labels=_labels(brief, choices),
+                connections=first.connections,
+                labels=_labels(brief, choices, cash),
+                cash_limit_status=_cash_limit_status(brief, choices, cash),
                 seats=_seat_counts(brief.booking_groups, picked),
             )
         )
@@ -131,6 +145,29 @@ def _first_that_fits(
     return picked if place(0) else None
 
 
+def _cheaper_cabin(
+    groups: tuple[BookingGroup, ...],
+    picked: list[AwardSeat],
+    options: list[list[AwardSeat]],
+    index: int,
+) -> CheaperCabin | None:
+    """The cheapest seat in another of the group's Acceptable Cabins that costs
+    fewer points than its pick and still fits alongside the other groups."""
+    mine = picked[index]
+    travelers = len(groups[index].travelers)
+    for seat in sorted(options[index], key=lambda s: s.points_per_seat):
+        if seat.cabin == mine.cabin or seat.points_per_seat >= mine.points_per_seat:
+            continue
+        others = sum(
+            len(g.travelers)
+            for i, (g, s) in enumerate(zip(groups, picked))
+            if i != index and s is seat
+        )
+        if seat.seats_left is None or others + travelers <= seat.seats_left:
+            return CheaperCabin(seat.cabin, seat.program, seat.points_per_seat)
+    return None
+
+
 def _seat_counts(
     groups: tuple[BookingGroup, ...], picked: list[AwardSeat]
 ) -> tuple[SeatCount, ...]:
@@ -166,8 +203,38 @@ def _beats(one: Proposal, other: Proposal) -> bool:
     return one.points < other.points and one_cash.amount < other_cash.amount
 
 
-def _labels(brief: Brief, choices: list[GroupChoice]) -> tuple[str, ...]:
-    stretched = any(
-        c.points_per_seat > brief.points_limits[c.cabin].points for c in choices
-    )
-    return ("stretched",) if stretched else ()
+def _cash(choices: list[GroupChoice]) -> Decimal | None:
+    """Taxes and fees for every Traveler in USD, or None if that can't be told."""
+    cash = total_taxes(choices)
+    return cash.amount if cash and cash.currency == "USD" else None
+
+
+def _labels(
+    brief: Brief, choices: list[GroupChoice], cash: Decimal | None
+) -> tuple[str, ...]:
+    labels = []
+    if any(c.points_per_seat > brief.points_limits[c.cabin].points for c in choices):
+        labels.append("stretched")
+    if brief.cash_limit and cash is not None and cash > brief.cash_limit.usd:
+        labels.append("over Cash Limit")
+    return tuple(labels)
+
+
+def _cash_limit_status(
+    brief: Brief, choices: list[GroupChoice], cash: Decimal | None
+) -> str | None:
+    """How the taxes and fees for every Traveler compare with the Cash Limit,
+    to the nearest $10, e.g. "about $150 over"."""
+    if brief.cash_limit is None:
+        return None
+    if cash is None:
+        taxes = [c.taxes_per_seat for c in choices]
+        if None in taxes:
+            return "unknown: taxes not given for every seat"
+        currencies = sorted({t.currency for t in taxes})
+        return f"unknown: taxes are in {' and '.join(currencies)}"
+    difference = cash - brief.cash_limit.usd
+    rounded = int((abs(difference) / 10).quantize(Decimal(1), ROUND_HALF_UP) * 10)
+    if difference > 0:
+        return f"about ${rounded:,} over" if rounded else "a few dollars over"
+    return f"about ${rounded:,} under" if rounded else "right at the limit"

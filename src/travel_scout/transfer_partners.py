@@ -23,6 +23,20 @@ class TransferPartner:
     card_points: int = 1
     program_points: int = 1
 
+    @property
+    def is_one_to_one(self) -> bool:
+        return self.card_points == self.program_points
+
+    @property
+    def text(self) -> str:
+        """E.g. "Amex to aeroplan, 1:1" or "Capital One to emirates, 4:3 (not 1:1)"."""
+        ratio = f"{self.card_points}:{self.program_points}"
+        if self.is_one_to_one:
+            ratio = "1:1"
+        else:
+            ratio += " (not 1:1)"
+        return f"{self.card_program.value} to {self.program}, {ratio}"
+
 
 @dataclass(frozen=True)
 class TransferPartnerList:
@@ -32,6 +46,14 @@ class TransferPartnerList:
     def programs_for(self, cards: frozenset[CardProgram]) -> frozenset[str]:
         """The Loyalty Programs any of these card programs transfer to."""
         return frozenset(p.program for p in self.partners if p.card_program in cards)
+
+    def transfers_to(
+        self, program: str, cards: frozenset[CardProgram]
+    ) -> tuple[TransferPartner, ...]:
+        """The ways these card programs move points into `program`, 1:1 first,
+        then in the order the list gives them."""
+        found = [p for p in self.partners if p.program == program and p.card_program in cards]
+        return tuple(sorted(found, key=lambda p: not p.is_one_to_one))
 
     def staleness_warning(self, today: date) -> str | None:
         """A warning when the list was last checked more than 90 days ago."""
