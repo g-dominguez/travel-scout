@@ -9,7 +9,7 @@ See `GLOSSARY.md` for the terms in **bold** and `docs/adr/` for the decisions th
 
 A travel agent that is an actual agent. The **Planner** describes in a chat what a group needs ("six of us, Nice to LA by July 19, premium economy, some will fly economy"). Travel Scout asks questions until the request is exact, writes it up as a **Brief**, and once approved works on its own: it searches award flights, works out the **Positioning** on both ends, and reports **Proposals** the Planner forwards to the group. It never books anything or transfers points.
 
-It's for one person (ADR 0001), separate from Travel Tabby (ADR 0002), and runs on AWS with Travel Tabby's stack (ADR 0003).
+It's for one person (ADR 0001), separate from Travel Tabby (ADR 0002), runs on AWS with Travel Tabby's stack (ADR 0003), and gets Positioning prices from Firecrawl (ADR 0004).
 
 ## Why
 
@@ -45,13 +45,13 @@ Written through a chat thread: the Planner's prompt, then follow-up questions on
 
 1. **Plan (agent, once a day):** reviews what's been found and searched, and picks the day's searches: airports within the Reach, dates, hubs and **Transfer Partners**.
 2. **Search (plain code, no model):** runs those searches through the day, within 600 seats.aero calls a day for all Briefs.
-3. **Build Proposals (agent, only when results change):** puts flights together for every Booking Group and adds Positioning on both ends. Positioning costs come from web search and are labeled as estimates, with source links. Award search is tried first for flights like NYC → LAX, then a cash estimate.
+3. **Build Proposals (agent, only when results change):** puts flights together for every Booking Group and adds Positioning on both ends. Positioning flights (like NYC → LAX) are tried as awards first, then priced in cash from Google Flights. Stays are priced from Booking.com. Trains are estimated by web search and labeled as estimates, with source links. Prices are saved and reused: fares and stays for 24 hours, train estimates for 7 days.
 
 **Guardrails:**
 - It never books or transfers points.
 - Only seats in programs a Booking Group's cards transfer to.
 - Separate tickets get a label and a minimum layover of 4 hours, or an overnight that counts as an extra night.
-- $25 a month for Bedrock and AWS together. An alarm emails at 80%. At 100%, planning and Proposal building stop and searches keep running.
+- $25 a month for Bedrock, AWS and Firecrawl together. An alarm emails at 80%. At 100%, planning and Proposal building stop and searches keep running.
 - The Transfer Partner list (card program → airline program, with ratios) is kept by the Planner, with the date it was last checked. The agent warns when it's more than 90 days old.
 
 ## Proposals
@@ -78,7 +78,8 @@ One Proposal per set of flights, with every Traveler on the same flights.
 
 - **Award seats:** seats.aero Pro API, using `award-search-mcp`'s search code. Cached data only. 1,000 calls a day, resetting at midnight UTC, for non-commercial use.
 - **Quota split:** the monitor 144 a day (2 searches × 72 runs), Travel Scout 600, and the rest kept for on-demand MCP use. The monitor's GitHub cron backup gets turned off, since it can double the monitor's usage.
-- **Positioning:** web search estimates. The tool isn't chosen yet (see Plan Stage 0).
+- **Positioning:** Firecrawl's API (ADR 0004). Google Flights for cash fares, Booking.com for stays, and web search for train estimates. Claude on Bedrock has no built-in web search, which is why Firecrawl is used.
+- **Search code:** `award-search-mcp`'s `search.py` is copied in as the seats.aero source and adapted (no 20-result cap, several cabins). The commit it came from is noted, and fixes are copied across by hand.
 - **Transfer Partners:** the Planner's list, shared by all Booking Groups. The monitor today searches `american` and `alaska`, which may not be reachable from Chase, Amex or Capital One. Check when building the list.
 
 ## How we'll know it works
@@ -89,7 +90,7 @@ One Proposal per set of flights, with every Traveler on the same flights.
 ## Not now
 
 - Choosing a destination ("where should I go?")
-- Live, bookable prices for trains and stays, and Airbnb
+- Train fares from a real source (none found yet), and Airbnb
 - Round trips
 - Transfer bonuses
 - The agent updating the Transfer Partner list itself

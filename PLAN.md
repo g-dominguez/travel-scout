@@ -13,8 +13,10 @@
 ### 0. Set up and check facts
 - [ ] `git init`, add `CLAUDE.md` pointing to the summary, glossary, ADRs and this plan.
 - [ ] Recheck seats.aero limits and terms (last checked 2026-12-26).
-- [ ] Find which web search tool Claude on Bedrock can use for Positioning estimates, and what it costs. Add an ADR if the choice is hard to reverse.
-- [ ] Decide how `award-search-mcp`'s search code is shared (package or vendored copy).
+- [X] Find a web search tool for Positioning. Bedrock has no server-side web search, so Firecrawl's API is used (ADR 0004).
+- [X] Decide how `award-search-mcp`'s search code is shared: copy `search.py` in and note the commit.
+- [ ] Get a Firecrawl API key for Travel Scout, store it as a secret, and find the dollar price per credit to set its share of the $25 cap.
+- [ ] Check that Firecrawl's Google Flights and Booking.com sources answer for the Europe Brief (a Nice → Rome fare, a night in Rome, NYC → LAX).
 - [ ] Build the Transfer Partner list for Chase, Amex and Capital One, and check whether the monitor's `american` and `alaska` searches are reachable.
 - [ ] In `seats-aero-monitor`, turn off the GitHub cron backup (ask in that repo first, per its CLAUDE.md).
 
@@ -50,7 +52,8 @@
 **Done when:** on the Europe Brief, the plan covers the monitor's two searches plus other airports and dates within the Reach, and stays within budget. Several runs are compared in an eval.
 
 ### 5. Positioning
-- [ ] Positioning on both ends: an award search for flights first, then a web-search cash estimate with source links, labeled as estimates.
+- [ ] Positioning on both ends: an award search for flights first, then a Google Flights cash fare through Firecrawl. Stays from Booking.com. Trains estimated by web search, labeled as estimates, with source links.
+- [ ] Saved prices: fares and stays for 24 hours, train estimates for 7 days.
 - [ ] Extra nights counted and priced.
 - [ ] Only for Proposals that make the list, so the model isn't called when nothing changed.
 

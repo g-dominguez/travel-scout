@@ -2,6 +2,20 @@
 
 See `PROJECT_SUMMARY.md` for the agreed v1 design, `GLOSSARY.md` for domain language, `docs/adr/` for recorded decisions, and `PLAN.md` for Stage 0 setup.
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues on g-dominguez/travel-scout, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 ## Testing approach
 
 Logic with rules you can state up front (Brief limits, building Proposals, dropping Proposals beaten on both points and cash, repeat alerts, the call budget) is built test-first with the `tdd` skill. Infrastructure and configuration are built first, then tested, and the deploy is verified.
