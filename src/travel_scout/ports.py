@@ -196,6 +196,19 @@ class SearchRecord:
     seats_found: int = 0
 
 
+# --- Found seats ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FoundSeats:
+    """The seats one search last found for a Brief. A Brief's current seats
+    are what each of its distinct searches last found, together."""
+
+    search: AwardSearch
+    at: datetime  # when the call was made, UTC
+    seats: tuple[AwardSeat, ...]
+
+
 # --- Search picks -----------------------------------------------------------
 
 
@@ -223,11 +236,18 @@ class Storage(Protocol):
 
     def brief_ids(self) -> list[str]: ...
 
-    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
-        """Replace the latest award seats found for a Brief."""
+    def save_found_seats(self, brief_id: str, found: FoundSeats) -> None:
+        """Replace what `found.search` last found for a Brief. Other searches'
+        seats are kept."""
         ...
 
-    def award_seats(self, brief_id: str) -> list[AwardSeat]: ...
+    def drop_found_seats(self, brief_id: str, search: AwardSearch) -> None:
+        """Forget what one search found for a Brief, if anything."""
+        ...
+
+    def found_seats(self, brief_id: str) -> list[FoundSeats]:
+        """What each of the Brief's searches last found, one entry per search."""
+        ...
 
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None: ...
 

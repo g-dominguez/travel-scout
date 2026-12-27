@@ -6,7 +6,9 @@ Lambda's environment. The CDK stack (`infra/`) sets every variable below.
 - FIRECRAWL_SECRET_NAME: the same for the Firecrawl key
 - TRAVEL_SCOUT_MODEL_ID: the Bedrock model (see `travel_scout.bedrock`)
 - TRAVEL_SCOUT_PLANNER_EMAIL, TRAVEL_SCOUT_APP_URL: where alerts go and the
-  chat's base URL (alerts aren't sent from AWS yet)
+  chat's base URL
+- TRAVEL_SCOUT_SENDER_EMAIL: the SES-verified From address (set only on the
+  alerts job; other jobs never send)
 - TRAVEL_SCOUT_BUDGET_NAME, TRAVEL_SCOUT_BUDGET_ACCOUNT: the AWS Budget the
   spend meter reads (see `travel_scout.aws_spend`)
 - TRAVEL_SCOUT_SPEND_CAP_USD: the monthly spend cap (default $25)
@@ -34,18 +36,19 @@ from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD, Engine
 from travel_scout.firecrawl import FirecrawlPositioningPrices
-from travel_scout.ports import Email
 from travel_scout.seats_aero import SeatsAeroAwardSource
 from travel_scout.spend import (
     FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER,
     FirecrawlCreditCounter,
     MonthlySpend,
 )
+from travel_scout.ses import SesMailer
 
 SEATS_AERO_SECRET_VARIABLE = "SEATS_AERO_SECRET_NAME"
 FIRECRAWL_SECRET_VARIABLE = "FIRECRAWL_SECRET_NAME"
 PLANNER_EMAIL_VARIABLE = "TRAVEL_SCOUT_PLANNER_EMAIL"
 APP_URL_VARIABLE = "TRAVEL_SCOUT_APP_URL"
+SENDER_EMAIL_VARIABLE = "TRAVEL_SCOUT_SENDER_EMAIL"
 
 SECRET_KEPT_FOR_SECONDS = 300
 """How long a warm Lambda reuses a secret before reading it again, so a
@@ -107,12 +110,6 @@ class SystemClock:
         return datetime.now(UTC)
 
 
-class NoMailerYet:
-    """Stands in until email is wired up (issue #13). Refuses to send, so no
-    alert history is saved as if one went out."""
-
-    def send(self, email: Email) -> None:
-        raise RuntimeError("Email isn't set up in AWS yet (issue #13).")
 
 
 def hosted_engine(environ=os.environ) -> Engine:
@@ -131,7 +128,9 @@ def hosted_engine(environ=os.environ) -> Engine:
             on_credits=FirecrawlCreditCounter(credits, clock),
         ),
         model=model,
-        mailer=NoMailerYet(),
+        # With no sender configured, a send raises, so no alert history is
+        # saved as if an email went out.
+        mailer=SesMailer(sender=environ.get(SENDER_EMAIL_VARIABLE, "")),
         clock=clock,
         storage=DynamoDbStorage(table_name=table),
         spend_meter=MonthlySpend(

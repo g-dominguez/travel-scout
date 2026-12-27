@@ -15,6 +15,8 @@ from travel_scout.ports import (
     AwardSource,
     AwardSourceError,
     Clock,
+    Email,
+    FoundSeats,
     Mailer,
     Model,
     ModelError,
@@ -149,7 +151,7 @@ class Engine:
                 seats = self._award_source.search(search)
             except AwardSourceError:
                 # An outage says nothing about availability: keep the last
-                # seats found and record the call as failed.
+                # seats this search found and record the call as failed.
                 self._storage.record_search(
                     SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
                 )
@@ -163,7 +165,13 @@ class Engine:
                     seats_found=len(seats),
                 )
             )
-            self._storage.save_award_seats(brief_id, seats)
+            if seats:
+                self._storage.save_found_seats(
+                    brief_id, FoundSeats(search, at, tuple(seats))
+                )
+            else:
+                # No seats clears only this search's seats.
+                self._storage.drop_found_seats(brief_id, search)
 
     def pick_searches(self) -> None:
         """Once a day per running Brief: ask the model for the day's searches
@@ -271,7 +279,7 @@ class Engine:
         return [warning] if warning else []
 
     def build_proposals(self) -> None:
-        """Rebuild each running Brief's ranked Proposals from its latest seats.
+        """Rebuild each running Brief's ranked Proposals from its current seats.
         Without a Transfer Partner list no seat is bookable, so none are built.
         Skipped at the spend cap: the last Proposals built stay as they are."""
         if self.spend_cap_reached():
@@ -280,7 +288,7 @@ class Engine:
         if partners is None:
             return
         for brief_id, brief in self._running_briefs():
-            seats = self._storage.award_seats(brief_id)
+            seats = self._current_seats(brief_id, brief)
             inputs = (brief, seats, partners)
             if self._storage.build_inputs(brief_id) == inputs:
                 continue  # nothing changed: no model call, no prices
@@ -293,6 +301,32 @@ class Engine:
             if model_answered:
                 # Otherwise the next build asks the model again.
                 self._storage.save_build_inputs(brief_id, inputs)
+
+    def _current_seats(self, brief_id: str, brief: Brief) -> list[AwardSeat]:
+        """What each of the Brief's searches last found, together, in a fixed
+        order. A flight more than one search found is taken from the latest.
+
+        Only seats leaving between today (UTC) and the Brief's last day, and
+        not before "leave no earlier than", count. A search whose whole date
+        range falls outside those days is forgotten, so its seats don't
+        linger once the flights have left or the Brief's dates move."""
+        first = max(self._today(), brief.leave_no_earlier_than)
+        last = _last_day(brief)
+        seats: dict[tuple, AwardSeat] = {}
+        newest_first = sorted(
+            self._storage.found_seats(brief_id), key=lambda f: f.at, reverse=True
+        )
+        for found in newest_first:
+            if found.search.last_date < first or found.search.first_date > last:
+                self._storage.drop_found_seats(brief_id, found.search)
+                continue
+            from_this_search: dict[tuple, AwardSeat] = {}
+            for seat in found.seats:
+                key = _flight_seat(seat)
+                if key not in seats and first <= seat.departs_on <= last:
+                    from_this_search[key] = seat
+            seats |= from_this_search
+        return sorted(seats.values(), key=_flight_seat)
 
     def _positioning(
         self,
@@ -366,10 +400,11 @@ class Engine:
         )
         return seats
 
-    def send_alerts(self) -> None:
+    def send_alerts(self) -> dict[str, int]:
         """Email the Planner about each running Brief's Proposals that are new
         or worth a repeat, and send its weekly summary when one is due.
-        Ended Briefs get neither."""
+        Ended Briefs get neither. Returns how many emails each running Brief got."""
+        sent = {}
         for brief_id, brief in self._running_briefs():
             decision = decide_alerts(
                 brief,
@@ -383,6 +418,22 @@ class Engine:
                 self._mailer.send(email)
             # Saved only once sent, so a failed send is decided again next time.
             self._storage.save_alert_history(brief_id, decision.history)
+            sent[brief_id] = len(decision.emails)
+        return sent
+
+    def send_test_email(self) -> None:
+        """One email to the Planner, to check that mail gets through."""
+        self._mailer.send(
+            Email(
+                to=self._planner_email,
+                subject="Travel Scout test email",
+                body=(
+                    "This is a test from Travel Scout. If it arrived, alerts and "
+                    "weekly summaries will too.\n\n"
+                    f"Travel Scout: {self._app_url or '(no app URL set yet)'}\n"
+                ),
+            )
+        )
 
     def thread_link(self, brief_id: str) -> str:
         """Where the Brief's chat thread is."""
@@ -426,3 +477,16 @@ class Engine:
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _flight_seat(seat: AwardSeat) -> tuple:
+    """Which flight, cabin and program a seat is, whatever search found it."""
+    return (
+        seat.departs_on,
+        seat.origin,
+        seat.destination,
+        seat.departs_at or "",
+        seat.flight_numbers or "",
+        seat.cabin.value,
+        seat.program,
+    )
