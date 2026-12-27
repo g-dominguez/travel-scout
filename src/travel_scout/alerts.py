@@ -39,6 +39,7 @@ class AlertHistory:
     started: datetime | None = None  # the first decision, UTC
     last_summary: datetime | None = None
     alerts_since_summary: int = 0  # Proposals alerted since the last summary
+    questions_emailed: frozenset[int] = frozenset()  # Stretch question numbers
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,13 @@ def decide_alerts(
         last_summary, alerted = now, 0
     return AlertDecision(
         emails=tuple(emails),
-        history=AlertHistory(flights, started, last_summary, alerted),
+        history=replace(
+            history,
+            flights=flights,
+            started=started,
+            last_summary=last_summary,
+            alerts_since_summary=alerted,
+        ),
     )
 
 

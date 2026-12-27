@@ -212,7 +212,11 @@ def test_every_chat_route_needs_a_signed_in_planners_access_token(template):
         "GET /briefs/{briefId}",
         "POST /briefs",
         "POST /briefs/{briefId}/approve",
+        "POST /briefs/{briefId}/booked",
         "POST /briefs/{briefId}/messages",
+        "POST /briefs/{briefId}/proposals/{proposalId}/open",
+        "POST /briefs/{briefId}/stop",
+        "POST /briefs/{briefId}/stretch/{number}",
     ]
     for route in routes.values():
         assert route["Properties"]["AuthorizationType"] == "JWT"
@@ -229,7 +233,7 @@ def test_the_chat_api_is_throttled_and_logged_and_answers_only_the_page(template
     assert "DomainName" in json.dumps(origin)
 
 
-def test_the_chat_lambda_reads_the_table_and_the_model_but_no_secret(template):
+def test_the_chat_lambda_reads_the_table_the_model_and_only_the_seats_aero_secret(template):
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {"Handler": "travel_scout.chat_api.handler", "Timeout": 29},
@@ -241,7 +245,15 @@ def test_the_chat_lambda_reads_the_table_and_the_model_but_no_secret(template):
     }
     assert table == jobs  # the same calls the DynamoDB adapter makes
     assert "bedrock:InvokeModel" in actions(statements)
-    assert "secretsmanager:GetSecretValue" not in actions(statements)
+    # Opening a Proposal rechecks its seats on seats.aero; nothing in the chat
+    # prices Positioning, so it never reads the Firecrawl key.
+    secrets = [
+        json.dumps(s["Resource"])
+        for s in statements
+        if "secretsmanager:GetSecretValue" in actions([s])
+    ]
+    assert len(secrets) == 1
+    assert "travel-scout/seats-aero-api-key-??????" in secrets[0]
 
 
 def test_the_page_is_served_from_a_private_bucket_through_cloudfront(template):

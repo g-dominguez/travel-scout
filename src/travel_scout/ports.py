@@ -18,7 +18,7 @@ from travel_scout.transfer_partners import TransferPartnerList
 
 if TYPE_CHECKING:
     from travel_scout.alerts import AlertHistory
-    from travel_scout.chat import Thread
+    from travel_scout.chat import StretchQuestion, Thread
 
 
 # --- Award source -----------------------------------------------------------
@@ -315,4 +315,12 @@ class Storage(Protocol):
 
     def thread_ids(self) -> list[str]:
         """Every thread's ID, oldest first."""
+        ...
+
+    def save_stretch_question(self, brief_id: str, question: "StretchQuestion") -> None:
+        """Add a Stretch question, or replace the one with its number."""
+        ...
+
+    def stretch_questions(self, brief_id: str) -> list["StretchQuestion"]:
+        """The Brief's Stretch questions, by number; empty if none."""
         ...

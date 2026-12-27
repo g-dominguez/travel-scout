@@ -9,6 +9,13 @@ Routes (one thread per Brief; the thread's ID is the Brief's ID):
     GET  /briefs/{briefId}          one thread
     POST /briefs/{briefId}/messages {"text": ...}: the Planner says something
     POST /briefs/{briefId}/approve  {"version": n}: Approve on a Brief card
+    POST /briefs/{briefId}/booked   Booked: the Brief ends
+    POST /briefs/{briefId}/stop     Stop: the Brief ends
+    POST /briefs/{briefId}/stretch/{number}  {"answer": "yes" | "no"}: answer
+                                    a Stretch question
+    POST /briefs/{briefId}/proposals/{proposalId}/open  open a Proposal: its
+                                    seats are rechecked if the budget allows.
+                                    A POST, since it may spend a call.
 
 Every route that changes a thread answers with the whole thread, so the page
 just redraws it. Messages are never logged: they name real Travelers.
@@ -61,6 +68,27 @@ def handle(event: dict, engine: Engine) -> dict:
             engine.say(brief_id, _text(event))
         elif route == "POST /briefs/{briefId}/approve":
             engine.approve_thread(brief_id, _version(event))
+        elif route == "POST /briefs/{briefId}/booked":
+            engine.booked_thread(brief_id)
+        elif route == "POST /briefs/{briefId}/stop":
+            engine.stop_thread(brief_id)
+        elif route == "POST /briefs/{briefId}/stretch/{number}":
+            yes = _answer(event)
+            try:
+                engine.answer_stretch(brief_id, _number(event), yes=yes)
+            except KeyError:
+                raise _Refused(404, "No such question") from None
+        elif route == "POST /briefs/{briefId}/proposals/{proposalId}/open":
+            proposal_id = (event.get("pathParameters") or {}).get("proposalId", "")
+            try:
+                opened = engine.open_proposal(brief_id, proposal_id)
+            except KeyError:
+                raise _Refused(404, "No such Proposal") from None
+            share = engine.call_share(brief_id)
+            return _ok(
+                encode(opened)
+                | {"calls_a_day": share.calls_a_day, "calls_used_today": share.used_today}
+            )
         else:
             raise _Refused(404, "No such route")
         return _ok(_view(engine.thread(brief_id)))
@@ -117,6 +145,20 @@ def _version(event: dict) -> int:
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise _Refused(400, "Approve needs the card's version")
     return version
+
+
+def _number(event: dict) -> int:
+    number = (event.get("pathParameters") or {}).get("number", "")
+    if not number.isdigit():
+        raise _Refused(404, "No such question")
+    return int(number)
+
+
+def _answer(event: dict) -> bool:
+    answer = _body(event).get("answer")
+    if answer not in ("yes", "no"):
+        raise _Refused(400, 'Answer "yes" or "no"')
+    return answer == "yes"
 
 
 def _view(thread: ThreadView) -> dict:

@@ -119,3 +119,68 @@ def test_a_base64_body_is_read():
     e["isBase64Encoded"] = True
 
     assert handle(e, engine)["statusCode"] == 201
+
+
+def call_with(engine, route, path: dict, body=None, sub="planner-1"):
+    e = event(route, body, sub=sub)
+    e["pathParameters"] = path
+    response = handle(e, engine)
+    return response["statusCode"], json.loads(response["body"])
+
+
+def test_the_thread_carries_its_proposals_and_opening_one_rechecks_it():
+    from test_chat_proposals import World
+
+    world = World()
+    world.a_round()
+    _, thread = call(world.engine, "GET /briefs/{briefId}", brief_id=world.thread_id)
+    [proposal] = thread["proposals"]
+    assert proposal["copy_for_the_group"].startswith("XX200")
+    path = {"briefId": world.thread_id, "proposalId": proposal["proposal_id"]}
+
+    status, opened = call_with(
+        world.engine, "POST /briefs/{briefId}/proposals/{proposalId}/open", path
+    )
+
+    assert status == 200
+    assert opened["rechecked"] is True
+    assert opened["proposal"]["proposal_id"] == proposal["proposal_id"]
+    assert opened["calls_used_today"] == 2
+    assert call_with(
+        world.engine,
+        "POST /briefs/{briefId}/proposals/{proposalId}/open",
+        path | {"proposalId": "nope"},
+    )[0] == 404
+    assert call_with(
+        world.engine, "POST /briefs/{briefId}/proposals/{proposalId}/open", path, sub="other"
+    )[0] == 404
+
+
+def test_a_stretch_question_is_answered_yes_or_no_through_the_api():
+    from test_chat_proposals import World, made_up_seat
+
+    world = World(seats=[made_up_seat(points_per_seat=95_000)])
+    world.a_round()
+    path = {"briefId": world.thread_id, "number": "1"}
+    route = "POST /briefs/{briefId}/stretch/{number}"
+
+    assert call_with(world.engine, route, path, {"answer": "maybe"})[0] == 400
+    assert call_with(world.engine, route, path | {"number": "x"}, {"answer": "yes"})[0] == 404
+    assert call_with(world.engine, route, path | {"number": "2"}, {"answer": "yes"})[0] == 404
+    status, thread = call_with(world.engine, route, path, {"answer": "yes"})
+
+    assert status == 200
+    assert thread["approved_version"] == 2
+    [question] = [m for m in thread["messages"] if m["kind"] == "stretch question"]
+    assert question["stretch"]["answer"] == "yes"
+
+
+def test_booked_and_stop_end_the_brief_through_the_api():
+    from test_chat_proposals import World
+
+    booked, stopped = World(), World()
+
+    status, thread = call(booked.engine, "POST /briefs/{briefId}/booked", brief_id=booked.thread_id)
+    assert (status, thread["ended_because"]) == (200, "booked")
+    status, thread = call(stopped.engine, "POST /briefs/{briefId}/stop", brief_id=stopped.thread_id)
+    assert (status, thread["ended_because"]) == (200, "stopped")

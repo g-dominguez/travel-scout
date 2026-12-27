@@ -35,6 +35,10 @@ ROUTES = (
     ("/briefs/{briefId}", apigw.HttpMethod.GET),
     ("/briefs/{briefId}/messages", apigw.HttpMethod.POST),
     ("/briefs/{briefId}/approve", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/booked", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/stop", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/stretch/{number}", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/proposals/{proposalId}/open", apigw.HttpMethod.POST),
 )
 
 # Access tokens carry the "openid" scope; ID tokens carry no scope at all, so
@@ -137,8 +141,12 @@ class WebApp(Construct):
         self.url = f"https://{self.distribution.distribution_domain_name}"
 
 
-def add_chat(stack, *, settings, web: WebApp, code, environment: dict) -> None:
-    """The login, the chat API and the page's files, added to the stack."""
+def add_chat(
+    stack, *, settings, web: WebApp, code, environment: dict, seats_aero_key
+) -> None:
+    """The login, the chat API and the page's files, added to the stack.
+    `seats_aero_key` is the seats.aero secret: opening a Proposal rechecks
+    its seats."""
     web_dist = Path(settings.web_dist) if settings.web_dist else WEB_DIST
     if not (web_dist / "index.html").exists():
         raise FileNotFoundError(
@@ -204,7 +212,7 @@ def add_chat(stack, *, settings, web: WebApp, code, environment: dict) -> None:
     function = lambda_.Function(
         stack,
         "Chat",
-        description="Travel Scout - chat API for writing and approving Briefs",
+        description="Travel Scout - chat API for Briefs, Proposals and Stretch questions",
         runtime=lambda_.Runtime.PYTHON_3_13,
         architecture=lambda_.Architecture.ARM_64,
         code=code,
@@ -217,6 +225,7 @@ def add_chat(stack, *, settings, web: WebApp, code, environment: dict) -> None:
     )
     stack._grant_table(function)
     stack._grant_model(function, settings.model_id)
+    seats_aero_key.grant_read(function)
 
     api_logs = logs.LogGroup(
         stack,
