@@ -522,3 +522,32 @@ def test_after_a_failed_model_call_the_next_build_asks_again():
     world.run()
 
     assert len(world.model.prompts) == 2
+
+
+def test_the_copy_for_the_group_lists_the_positioning_in_travel_order():
+    stays = {("FCO", JULY_17, 1): Price(Decimal("610"), BOOKING)}
+    trains = {("Nice", "Rome"): Price(Decimal("95"), "https://example.test/trains-1", is_estimate=True)}
+    fares = {("JFK", "LAX", JULY_18): [
+        fare("1200", "2027-07-18T19:30:00", "2027-07-18T22:45:00", "YY2"),
+    ]}
+    world = World(
+        award(origin="FCO", destination="JFK"),
+        FakePositioningPrices(fares=fares, stays=stays, trains=trains),
+        replies=[picks({
+            "proposal": 1,
+            "start": {"by": "train", "on": "2027-07-17", "from": "Nice", "to": "Rome"},
+            "end": {"by": "flight", "on": "2027-07-18"},
+        })],
+    )
+
+    [proposal] = world.run()
+
+    first, positioning, *_ = proposal.copy_for_the_group.split("\n\n")
+    assert first.startswith("XX100: FCO to JFK")
+    assert positioning == (
+        "Positioning, for all Travelers together:\n"
+        "  NCE to FCO train on Sat 17 Jul 2027, estimate: $570 "
+        "(source: https://example.test/trains-1)\n"
+        f"  1 extra night near FCO from Sat 17 Jul 2027: $610 (source: {BOOKING})\n"
+        f"  JFK to LAX flight on Sun 18 Jul 2027, separate tickets: $1,200 (source: {GOOGLE})"
+    )

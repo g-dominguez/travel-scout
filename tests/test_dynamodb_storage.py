@@ -512,3 +512,35 @@ def test_a_thread_comes_back_whole_and_its_brief_lives_under_the_same_id(client)
     assert storage(client).brief_ids() == [first]
     with pytest.raises(KeyError):
         storage(client).thread("no-such-thread")
+
+
+def test_stretch_questions_come_back_by_number_and_a_save_replaces_one(client):
+    from travel_scout.chat import StretchAnswer, StretchQuestion
+
+    at = datetime(2027, 2, 1, 12, tzinfo=UTC)
+
+    def question(number: int, **changes) -> StretchQuestion:
+        values = dict(
+            number=number,
+            cabin=Cabin.BUSINESS,
+            points_per_seat=95_000,
+            limit_points=90_000,
+            limit_stretch=0,
+            flight="XX200: BOS to HND",
+            asked_at=at,
+            thread_position=3,
+        )
+        return StretchQuestion(**(values | changes))
+
+    assert storage(client).stretch_questions("brief-1") == []
+    for number in (2, 1, 10):
+        storage(client).save_stretch_question("brief-1", question(number))
+    answered = question(1, answer=StretchAnswer.NO, answered_at=at)
+    storage(client).save_stretch_question("brief-1", answered)
+
+    assert storage(client).stretch_questions("brief-1") == [
+        answered,
+        question(2),
+        question(10),
+    ]
+    assert storage(client).stretch_questions("brief-2") == []

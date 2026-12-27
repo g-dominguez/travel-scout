@@ -241,7 +241,14 @@ class TravelScoutStack(Stack):
             targets=[targets.LambdaFunction(self.build_proposals, retry_attempts=0)],
         )
 
-        add_chat(self, settings=settings, web=self.web, code=code, environment=environment)
+        add_chat(
+            self,
+            settings=settings,
+            web=self.web,
+            code=code,
+            environment=environment,
+            seats_aero_key=seats_aero_key,
+        )
         self.send_alerts = self._add_email(settings, job)
 
         # --- Spend cap (issue #12) -------------------------------------------

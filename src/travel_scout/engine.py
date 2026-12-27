@@ -8,11 +8,20 @@ from datetime import date, timedelta, timezone
 from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
-from travel_scout.brief import Brief, BriefHistory, EndReason, InvalidBrief
+from travel_scout.brief import (
+    Brief,
+    BriefHistory,
+    Cabin,
+    EndReason,
+    InvalidBrief,
+    PointsLimit,
+)
 from travel_scout.chat import (
     BriefCard,
     Message,
     MessageKind,
+    StretchAnswer,
+    StretchQuestion,
     Thread,
     ThreadStatus,
     ThreadView,
@@ -53,11 +62,18 @@ from travel_scout.positioning import (
     choose_positioning,
     default_picks,
 )
-from travel_scout.proposal import PositioningPart, Proposal
+from travel_scout.proposal import (
+    PositioningPart,
+    Proposal,
+    ProposalView,
+    view_of,
+)
+from travel_scout.proposal import proposal_id as proposal_id_of
 from travel_scout.proposal_builder import (
     BuiltProposals,
     build_proposals,
     needs_positioning,
+    past_a_stretch,
     with_positioning,
 )
 from travel_scout.search_picks import check_picks, prompt_for
@@ -73,6 +89,30 @@ DAILY_CALLS = 600
 MONTHLY_SPEND_CAP_USD = Decimal(25)
 """Bedrock, AWS and Firecrawl together, per calendar month. At the cap the
 Engine stops search picks and Proposal building; searches keep running."""
+
+
+RECHECK_REUSE = timedelta(minutes=10)
+"""A Proposal opened again this soon after a recheck spends no new call."""
+
+NOT_RECHECKED_ENDED = "Not rechecked: this Brief has ended. These are the seats last seen."
+RECHECK_FAILED = (
+    "The recheck call failed, which says nothing about availability. "
+    "These are the seats last seen."
+)
+GONE = (
+    "this flight no longer has seats for every Booking Group within the "
+    "Brief. These are the seats last seen."
+)
+
+
+@dataclass(frozen=True)
+class OpenedProposal:
+    """A Proposal the Planner opened: rechecked if it could be, and why not
+    if it wasn't."""
+
+    proposal: ProposalView
+    rechecked: bool
+    note: str
 
 
 @dataclass(frozen=True)
@@ -317,9 +357,54 @@ class Engine:
             )
             built = with_positioning(brief, built, positioning)
             self._storage.save_proposals(brief_id, list(built.proposals))
+            if not built.proposals:
+                self._ask_past_a_stretch(brief_id, brief, seats, partners)
             if model_answered:
                 # Otherwise the next build asks the model again.
                 self._storage.save_build_inputs(brief_id, inputs)
+
+    def _ask_past_a_stretch(
+        self,
+        brief_id: str,
+        brief: Brief,
+        seats: list[AwardSeat],
+        partners: TransferPartnerList,
+    ) -> None:
+        """The rule for Stretch questions, kept in code: when a build leaves a
+        Brief with no Proposals and some found flight would make one if a
+        single cabin's Points Limit bent past its Stretch, ask in the thread
+        to go up to the fewest points per seat that would do it. Only one
+        question waits at a time, and a cabin the Planner said no to is never
+        asked about again at that many points or more. Briefs without a
+        thread (added by the admin tool) are never asked."""
+        try:
+            thread = self._storage.thread(brief_id)
+        except KeyError:
+            return
+        asked = self._storage.stretch_questions(brief_id)
+        if any(q.answer is None for q in asked):
+            return
+        refused: dict[Cabin, int] = {}
+        for q in asked:
+            if q.answer == StretchAnswer.NO:
+                refused[q.cabin] = min(refused.get(q.cabin, q.points_per_seat), q.points_per_seat)
+        bend = past_a_stretch(brief, seats, partners, self._today(), refused)
+        if bend is None:
+            return
+        limit = brief.points_limits[bend.cabin]
+        self._storage.save_stretch_question(
+            brief_id,
+            StretchQuestion(
+                number=len(asked) + 1,
+                cabin=bend.cabin,
+                points_per_seat=bend.points_per_seat,
+                limit_points=limit.points,
+                limit_stretch=limit.stretch,
+                flight=bend.proposal.flight_line,
+                asked_at=self._clock.now(),
+                thread_position=len(thread.messages),
+            ),
+        )
 
     def _current_seats(self, brief_id: str, brief: Brief) -> list[AwardSeat]:
         """What each of the Brief's searches last found, together, in a fixed
@@ -388,18 +473,25 @@ class Engine:
     ) -> list[AwardSeat]:
         """Award seats for a Positioning flight, if the Brief's share of
         today's calls allows. The call is recorded like any other search."""
-        share = self.call_share(brief_id)
-        if share.used_today >= share.calls_a_day or len(self._calls_today()) >= DAILY_CALLS:
+        if not self._calls_left(brief_id):
             return []
-        search = AwardSearch(
-            origin=origin,
-            destination=destination,
-            first_date=day,
-            last_date=day,
-            cabins=frozenset(
-                cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
-            ),
+        seats = self._search_and_record(brief_id, _one_day(brief, origin, destination, day))
+        return seats or []
+
+    def _calls_left(self, brief_id: str) -> bool:
+        """Whether the Brief's share of today's calls, and the day's total,
+        allow one more call."""
+        share = self.call_share(brief_id)
+        return (
+            share.used_today < share.calls_a_day
+            and len(self._calls_today()) < DAILY_CALLS
         )
+
+    def _search_and_record(
+        self, brief_id: str, search: AwardSearch
+    ) -> list[AwardSeat] | None:
+        """One call to the award source, recorded with its outcome. None if
+        the call failed."""
         at = self._clock.now()
         try:
             seats = self._award_source.search(search)
@@ -407,7 +499,7 @@ class Engine:
             self._storage.record_search(
                 SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
             )
-            return []
+            return None
         self._storage.record_search(
             SearchRecord(
                 brief_id,
@@ -418,6 +510,84 @@ class Engine:
             )
         )
         return seats
+
+    def open_proposal(self, brief_id: str, proposal_id: str) -> OpenedProposal:
+        """The Planner opened a Proposal: its seats are rechecked with one call
+        if the Brief is running and its share of today's calls allows. The
+        call is recorded and its seats kept like any search's, so the next
+        build uses them. Otherwise, or if the call fails, the Proposal shows
+        the seats last seen and says why. A recheck made in the last 10
+        minutes is reused instead of spending another call.
+        Raises KeyError if the Brief has no such Proposal."""
+        listed = {proposal_id_of(p): p for p in self._storage.proposals(brief_id)}
+        proposal = listed[proposal_id]
+        last_seen = view_of(proposal)
+        brief = self.running_brief(brief_id)
+        if brief is None:
+            return OpenedProposal(last_seen, False, NOT_RECHECKED_ENDED)
+        search = _one_day(brief, proposal.origin, proposal.destination, proposal.departs_on)
+        recent = self._recent_recheck(brief_id, search)
+        if recent is not None:
+            minutes = int((self._clock.now() - recent.at).total_seconds() // 60)
+            fresh = self._fresh(brief, proposal, list(recent.seats), proposal_id)
+            when = "just now" if minutes < 1 else f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+            if fresh is None:
+                return OpenedProposal(last_seen, True, f"Seats rechecked {when}: {GONE}")
+            return OpenedProposal(fresh, True, f"Seats rechecked {when}.")
+        if not self._calls_left(brief_id):
+            share = self.call_share(brief_id)
+            return OpenedProposal(
+                last_seen,
+                False,
+                f"Not rechecked: this Brief has used all {share.calls_a_day:,} of "
+                "its calls today. These are the seats last seen.",
+            )
+        seats = self._search_and_record(brief_id, search)
+        if seats is None:
+            return OpenedProposal(last_seen, False, RECHECK_FAILED)
+        if seats:
+            self._storage.save_found_seats(
+                brief_id, FoundSeats(search, self._clock.now(), tuple(seats))
+            )
+        else:
+            self._storage.drop_found_seats(brief_id, search)
+        fresh = self._fresh(brief, proposal, seats, proposal_id)
+        if fresh is None:
+            return OpenedProposal(last_seen, True, f"Seats rechecked just now: {GONE}")
+        return OpenedProposal(
+            fresh, True, "Seats rechecked just now, using 1 of this Brief's calls today."
+        )
+
+    def _recent_recheck(self, brief_id: str, search: AwardSearch) -> FoundSeats | None:
+        """What the same recheck found in the last 10 minutes, if one was made
+        and didn't fail. Found nothing counts, with no seats."""
+        now = self._clock.now()
+        for record in reversed(self.search_record(brief_id)):
+            if now - record.at >= RECHECK_REUSE:
+                return None
+            if record.search == search and record.outcome != Outcome.FAILED:
+                for found in self._storage.found_seats(brief_id):
+                    if found.search == search and found.at == record.at:
+                        return found
+                return FoundSeats(search, record.at, ())
+        return None
+
+    def _fresh(
+        self, brief: Brief, proposal: Proposal, seats: list[AwardSeat], proposal_id: str
+    ) -> ProposalView | None:
+        """The Proposal rebuilt from rechecked seats, keeping its Positioning,
+        or None if the flight no longer fits every Booking Group."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return None
+        built = build_proposals(brief, seats, partners, self._today())
+        for rebuilt in built.proposals:
+            if proposal_id_of(rebuilt) == proposal_id:
+                again = with_positioning(
+                    brief, BuiltProposals((rebuilt,)), {0: proposal.positioning}
+                )
+                return view_of(again.proposals[0])
+        return None
 
     def send_alerts(self) -> dict[str, int]:
         """Email the Planner about each running Brief's Proposals that are new
@@ -436,9 +606,33 @@ class Engine:
             for email in decision.emails:
                 self._mailer.send(email)
             # Saved only once sent, so a failed send is decided again next time.
-            self._storage.save_alert_history(brief_id, decision.history)
+            history = decision.history
+            self._storage.save_alert_history(brief_id, history)
             sent[brief_id] = len(decision.emails)
+            for question in self._storage.stretch_questions(brief_id):
+                if question.answer is not None or question.number in history.questions_emailed:
+                    continue
+                self._mailer.send(self._question_email(brief, brief_id, question))
+                history = replace(
+                    history,
+                    questions_emailed=history.questions_emailed | {question.number},
+                )
+                self._storage.save_alert_history(brief_id, history)
+                sent[brief_id] += 1
         return sent
+
+    def _question_email(
+        self, brief: Brief, brief_id: str, question: StretchQuestion
+    ) -> Email:
+        return Email(
+            to=self._planner_email,
+            subject=f"Travel Scout question: {brief.origin} to {brief.destination}",
+            body=(
+                f"{question.text}\n\n"
+                f"Answer it in the thread: {self.thread_link(brief_id)}"
+                f"#stretch-{question.number}\n"
+            ),
+        )
 
     def send_test_email(self) -> None:
         """One email to the Planner, to check that mail gets through."""
@@ -602,7 +796,7 @@ class Engine:
             owner_id=thread.owner_id,
             title=title_of(thread),
             status=status,
-            messages=thread.messages,
+            messages=self._with_questions(thread_id, thread),
             approved_version=approved,
             pending_version=(
                 thread.card_version
@@ -612,7 +806,123 @@ class Engine:
             calls_a_day=share.calls_a_day,
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
+            proposals=tuple(view_of(p) for p in self._storage.proposals(thread_id)),
         )
+
+    def booked_thread(self, thread_id: str) -> None:
+        """The Planner tapped Booked in the thread."""
+        self._end_thread(thread_id, EndReason.BOOKED, "Booked.")
+
+    def stop_thread(self, thread_id: str) -> None:
+        """The Planner tapped Stop in the thread."""
+        self._end_thread(thread_id, EndReason.STOPPED, "Stopped.")
+
+    def _end_thread(self, thread_id: str, reason: EndReason, said: str) -> None:
+        thread = self._storage.thread(thread_id)
+        if thread.card_version is None:
+            reply = self._message(
+                MessageKind.NOTE,
+                "There's no Brief to end yet. Nothing runs until a Brief is approved.",
+            )
+        elif (ended := self._ended(thread_id, thread)) is not None:
+            reply = self._message(
+                MessageKind.NOTE, f"This Brief has already ended ({ended.value})."
+            )
+        else:
+            self._end(thread_id, reason)
+            reply = self._message(
+                MessageKind.ENDED,
+                f"{said} This Brief has ended: no more searches, Proposals or alerts.",
+            )
+        self._storage.save_thread(thread_id, thread.add(reply))
+
+    def _with_questions(self, thread_id: str, thread: Thread) -> tuple[Message, ...]:
+        """The thread's messages with its Stretch questions placed where they
+        were asked."""
+        messages = list(thread.messages)
+        for question in reversed(self._storage.stretch_questions(thread_id)):
+            messages.insert(
+                question.thread_position,
+                Message(
+                    kind=MessageKind.STRETCH_QUESTION,
+                    text=question.text,
+                    at=question.asked_at,
+                    stretch=question,
+                ),
+            )
+        return tuple(messages)
+
+    def answer_stretch(self, thread_id: str, number: int, *, yes: bool) -> None:
+        """The Planner answered a Stretch question. The answer is recorded on
+        the question and in the thread. Yes is the Planner's approval of that
+        one change: a new version of the running Brief, with the cabin's
+        Stretch raised to cover the points asked about, runs at once. No
+        changes nothing. Raises KeyError if there is no such question."""
+        thread = self._storage.thread(thread_id)
+        [question] = [
+            q for q in self._storage.stretch_questions(thread_id) if q.number == number
+        ] or [None]
+        if question is None:
+            raise KeyError(number)
+        cabin, points = question.cabin.value, question.points_per_seat
+        if question.answer is not None:
+            note = f"That question was already answered ({question.answer.value})."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        history = self._storage.brief(thread_id)
+        running = history.runnable()
+        if running is None:
+            note = "This Brief has ended, so the question no longer needs an answer."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        answer = StretchAnswer.YES if yes else StretchAnswer.NO
+        self._storage.save_stretch_question(
+            thread_id, replace(question, answer=answer, answered_at=self._clock.now())
+        )
+        if not yes:
+            thread = thread.add(
+                self._message(
+                    MessageKind.PLANNER,
+                    f"No, keep {cabin} within {question.limit_points + question.limit_stretch:,} points per seat.",
+                ),
+                self._message(
+                    MessageKind.NOTE,
+                    "Noted. I'll keep searching within the current limits and won't "
+                    f"ask about {cabin} at {points:,} points or more again.",
+                ),
+            )
+            self._storage.save_thread(thread_id, thread)
+            return
+        limit = running.points_limits[question.cabin]
+        stretch = max(limit.stretch, points - limit.points)
+        changed = replace(
+            running,
+            points_limits={
+                **running.points_limits,
+                question.cabin: PointsLimit(limit.points, stretch=stretch),
+            },
+        )
+        version = history.revise(changed)
+        history.approve(version)
+        self._storage.save_brief(thread_id, history)
+        draft = replace(
+            thread.draft,
+            points_stretches={**thread.draft.points_stretches, question.cabin: stretch},
+        )
+        thread = replace(thread, draft=draft, card_version=version).add(
+            self._message(
+                MessageKind.PLANNER, f"Yes, go up to {points:,} points per seat in {cabin}."
+            ),
+            self._message(
+                MessageKind.APPROVED,
+                f"Version {version} approved: {cabin} may now go up to "
+                f"{limit.points + stretch:,} points per seat (Points Limit "
+                f"{limit.points:,}, Stretch {stretch:,}). Proposals past the "
+                "Points Limit are labeled stretched.",
+                version=version,
+            ),
+        )
+        self._storage.save_thread(thread_id, thread)
 
     def threads(self, owner_id: str) -> list[ThreadView]:
         """The Planner's threads, newest first."""
@@ -661,6 +971,19 @@ class Engine:
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _one_day(brief: Brief, origin: str, destination: str, day: date) -> AwardSearch:
+    """One route on one day, in every cabin some Booking Group accepts."""
+    return AwardSearch(
+        origin=origin,
+        destination=destination,
+        first_date=day,
+        last_date=day,
+        cabins=frozenset(
+            cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
+        ),
+    )
 
 
 def _flight_seat(seat: AwardSeat) -> tuple:

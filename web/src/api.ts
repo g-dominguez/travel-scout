@@ -5,14 +5,56 @@ import { config } from "./config";
 
 export type Ask = { field: string; about: string; vague_words: string };
 export type CardRow = { label: string; value: string };
+export type StretchQuestion = {
+  number: number;
+  cabin: string;
+  points_per_seat: number;
+  limit_points: number;
+  limit_stretch: number;
+  flight: string;
+  asked_at: string;
+  answer: "yes" | "no" | null;
+  answered_at: string | null;
+};
 export type Message = {
-  kind: "planner" | "question" | "brief card" | "approved" | "not approved" | "note";
+  kind:
+    | "planner"
+    | "question"
+    | "brief card"
+    | "approved"
+    | "not approved"
+    | "note"
+    | "stretch question"
+    | "ended";
   text: string;
   at: string;
   asks: Ask[];
   card: { version: number; rows: CardRow[] } | null;
   version: number | null;
   reasons: string[];
+  stretch: StretchQuestion | null;
+};
+export type GroupView = { booking_group: string; line: string; details: string[] };
+export type Proposal = {
+  proposal_id: string;
+  flight: string;
+  arrives: string | null;
+  labels: string[];
+  price: string;
+  cash_limit_status: string | null;
+  groups: GroupView[];
+  seats: string[];
+  cash_lines: string[];
+  booking_links: [string, string][];
+  warning: string;
+  copy_for_the_group: string;
+};
+export type OpenedProposal = {
+  proposal: Proposal;
+  rechecked: boolean;
+  note: string;
+  calls_a_day: number;
+  calls_used_today: number;
 };
 export type Thread = {
   thread_id: string;
@@ -24,6 +66,7 @@ export type Thread = {
   calls_a_day: number;
   calls_used_today: number;
   ended_because: string | null;
+  proposals: Proposal[];
 };
 export type ThreadSummary = Pick<Thread, "thread_id" | "title" | "status" | "pending_version">;
 
@@ -50,4 +93,14 @@ export const api = {
     call<Thread>("POST", `/briefs/${encodeURIComponent(id)}/messages`, { text }),
   approve: (id: string, version: number) =>
     call<Thread>("POST", `/briefs/${encodeURIComponent(id)}/approve`, { version }),
+  booked: (id: string) => call<Thread>("POST", `/briefs/${encodeURIComponent(id)}/booked`),
+  stop: (id: string) => call<Thread>("POST", `/briefs/${encodeURIComponent(id)}/stop`),
+  answerStretch: (id: string, number: number, answer: "yes" | "no") =>
+    call<Thread>("POST", `/briefs/${encodeURIComponent(id)}/stretch/${number}`, { answer }),
+  // A POST: opening a Proposal may spend a seats.aero call on a recheck.
+  openProposal: (id: string, proposalId: string) =>
+    call<OpenedProposal>(
+      "POST",
+      `/briefs/${encodeURIComponent(id)}/proposals/${encodeURIComponent(proposalId)}/open`,
+    ),
 };

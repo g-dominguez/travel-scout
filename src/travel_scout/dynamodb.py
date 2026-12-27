@@ -10,6 +10,9 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
   found for the Brief, replaced when that search runs again
 - `TRANSFER_PARTNERS` / `LIST`: the Planner's Transfer Partner list
 - `BRIEF#{id}` / `BUILD_INPUTS`: what its Proposals were last built from
+- `BRIEF#{id}` / `STRETCH#{number, 6 digits}`: one Stretch question and its
+  answer, if any. The build job adds them and the chat answers them, so
+  neither writes the other's items
 - `POSITIONING_PRICE` / the lookup's key as JSON: a saved Positioning price
   and when it was saved. `expires_at` (epoch seconds) lets DynamoDB's TTL
   remove it once no lookup would reuse it.
@@ -30,7 +33,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from travel_scout.alerts import AlertHistory
 from travel_scout.brief import Brief, BriefHistory
-from travel_scout.chat import Thread
+from travel_scout.chat import StretchQuestion, Thread
 from travel_scout.codec import decode, encode
 from travel_scout.ports import (
     AwardSearch,
@@ -55,6 +58,7 @@ _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
 _POSITIONING_PRICES = "POSITIONING_PRICE"
 TTL_ATTRIBUTE = "expires_at"
 _SEATS = "SEATS#"
+_STRETCH = "STRETCH#"
 
 RECORDS_LAND_WITHIN = timedelta(minutes=15)
 """Longest a search can take between its recorded time and being saved. Far
@@ -176,6 +180,15 @@ class DynamoDbStorage:
     def alert_history(self, brief_id: str) -> AlertHistory:
         found = self._get(_of(brief_id), "ALERT_HISTORY", AlertHistory)
         return AlertHistory() if found is None else found
+
+    def save_stretch_question(self, brief_id: str, question: StretchQuestion) -> None:
+        self._put(_of(brief_id), f"{_STRETCH}{question.number:06d}", question)
+
+    def stretch_questions(self, brief_id: str) -> list[StretchQuestion]:
+        return [
+            _unpack(StretchQuestion, item)
+            for item in self._query(_of(brief_id), starting=_STRETCH)
+        ]
 
     def save_build_inputs(self, brief_id: str, inputs: BuildInputs) -> None:
         brief, seats, partners = inputs

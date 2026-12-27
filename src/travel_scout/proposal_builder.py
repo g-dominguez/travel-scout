@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from travel_scout.brief import BookingGroup, Brief
+from travel_scout.brief import BookingGroup, Brief, Cabin, PointsLimit
 from travel_scout.ports import AwardSeat
 from travel_scout.proposal import (
     CheaperCabin,
@@ -312,3 +312,52 @@ def _cash_limit_status(brief: Brief, proposal: Proposal) -> str | None:
     if difference > 0:
         return f"about ${rounded:,} over" if rounded else "a few dollars over"
     return f"about ${rounded:,} under" if rounded else "right at the limit"
+
+
+@dataclass(frozen=True)
+class PastAStretch:
+    """A flight that would make a Proposal if one cabin's Points Limit bent
+    past its Stretch, up to `points_per_seat`."""
+
+    cabin: Cabin
+    points_per_seat: int
+    proposal: Proposal
+
+
+def past_a_stretch(
+    brief: Brief,
+    award_seats: list[AwardSeat],
+    transfer_partners: TransferPartnerList,
+    today: date,
+    refused: Mapping[Cabin, int] = {},
+) -> PastAStretch | None:
+    """The smallest bend past a Stretch, in one cabin, that would make some
+    flight a Proposal; None if none would. Only one cabin bends at a time.
+    `refused` holds, per cabin, the fewest points the Planner already said
+    no to: bends to that many points or more aren't offered. Ties go to the
+    earlier cabin in the Brief, then the better Proposal."""
+    found: list[tuple[int, int, PastAStretch]] = []
+    for order, (cabin, limit) in enumerate(brief.points_limits.items()):
+        allowed = limit.points + limit.stretch
+        unlimited = replace(
+            brief,
+            points_limits={
+                **brief.points_limits,
+                cabin: PointsLimit(limit.points, stretch=_NO_LIMIT),
+            },
+        )
+        built = build_proposals(unlimited, award_seats, transfer_partners, today)
+        for proposal in built.proposals:
+            needed = max(
+                (c.points_per_seat for c in proposal.choices if c.cabin == cabin),
+                default=0,
+            )
+            if needed <= allowed or needed >= refused.get(cabin, _NO_LIMIT):
+                continue
+            found.append((needed - allowed, order, PastAStretch(cabin, needed, proposal)))
+    if not found:
+        return None
+    return min(found, key=lambda f: (f[0], f[1]))[2]
+
+
+_NO_LIMIT = 10**12

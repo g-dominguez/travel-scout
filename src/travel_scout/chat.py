@@ -32,6 +32,7 @@ from travel_scout.brief import (
     Reach,
 )
 from travel_scout.codec import encode
+from travel_scout.proposal import ProposalView
 
 # --- The draft -------------------------------------------------------------
 
@@ -147,6 +148,45 @@ class MessageKind(Enum):
     APPROVED = "approved"  # a version was approved and runs
     NOT_APPROVED = "not approved"  # approval refused, with reasons
     NOTE = "note"  # anything else Travel Scout says
+    STRETCH_QUESTION = "stretch question"  # asks to go past a Stretch
+    ENDED = "ended"  # the Planner tapped Booked or Stop
+
+
+class StretchAnswer(Enum):
+    YES = "yes"
+    NO = "no"
+
+
+@dataclass(frozen=True)
+class StretchQuestion:
+    """Travel Scout asks to let one cabin's Points Limit bend past its
+    Stretch, up to `points_per_seat`. Stored apart from the thread, so the
+    job that asks never writes the thread the chat writes; the thread shows
+    it after its first `thread_position` messages."""
+
+    number: int  # 1, 2, ... within the Brief
+    cabin: Cabin
+    points_per_seat: int  # how far it asks to go
+    limit_points: int  # the Points Limit when asked
+    limit_stretch: int  # its Stretch when asked
+    flight: str  # the flight that would fit, as its flight line
+    asked_at: datetime
+    thread_position: int
+    answer: StretchAnswer | None = None
+    answered_at: datetime | None = None
+
+    @property
+    def text(self) -> str:
+        stretch = (
+            f"a Stretch of {self.limit_stretch:,}" if self.limit_stretch else "no Stretch"
+        )
+        return (
+            f"No Proposal fits the Brief yet. {self.flight} would fit if "
+            f"{self.cabin.value} went up to {self.points_per_seat:,} points per "
+            f"seat. Its Points Limit is {self.limit_points:,} with {stretch}. "
+            f"May I go up to {self.points_per_seat:,}? Until you answer, I keep "
+            "searching within the current limits."
+        )
 
 
 @dataclass(frozen=True)
@@ -172,6 +212,7 @@ class Message:
     card: BriefCard | None = None  # BRIEF_CARD
     version: int | None = None  # APPROVED, NOT_APPROVED
     reasons: tuple[str, ...] = ()  # NOT_APPROVED
+    stretch: StretchQuestion | None = None  # STRETCH_QUESTION
 
 
 @dataclass(frozen=True)
@@ -510,6 +551,7 @@ class ThreadView:
     calls_a_day: int  # the Brief's share of the daily call budget
     calls_used_today: int
     ended_because: str | None = None
+    proposals: tuple[ProposalView, ...] = ()  # the Brief's current list, best first
 
 
 def title_of(thread: Thread) -> str:

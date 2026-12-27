@@ -57,3 +57,27 @@ h2 { font-size: 1.05rem; margin-top: 1.5rem; }
 textarea { width: 100%; font: inherit; font-size: 16px; padding: 0.6rem; border: 1px solid #bcc5ce; border-radius: 0.5rem; resize: vertical; }
 .composer button { align-self: flex-end; padding: 0.55rem 1.2rem; border: 0; border-radius: 0.5rem; background: var(--accent); color: #fff; }
 .composer button:disabled { opacity: 0.5; cursor: default; }
+.end-buttons { display: flex; gap: 0.5rem; }
+.end-buttons button { flex: 1; padding: 0.55rem; border-radius: 0.5rem; border: 1px solid #bcc5ce; background: #fff; font-weight: 600; }
+.end-buttons .booked { border-color: #2b7a3d; color: #2b7a3d; }
+.end-buttons .stop { border-color: #a4161a; color: #a4161a; }
+.kind-stretch-question { background: #fff1c2; }
+.kind-ended { background: #e7ebef; }
+.answer-buttons { display: flex; gap: 0.5rem; margin: 0.6rem 0 0; }
+.answer-buttons button { flex: 1; margin-top: 0; }
+.decline { padding: 0.7rem; border: 1px solid #bcc5ce; border-radius: 0.5rem; background: #fff; font-weight: 600; }
+.proposals ol { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.proposal { border: 1px solid #cfd6dd; border-radius: 0.6rem; padding: 0.6rem 0.8rem; overflow-wrap: anywhere; }
+.proposal p { margin: 0.2rem 0; }
+.proposal .flight { font-weight: 600; }
+.proposal .price { font-size: 0.95rem; }
+.proposal h3 { font-size: 0.9rem; margin: 0.8rem 0 0.2rem; }
+.proposal ul { margin: 0; padding-left: 1.2rem; font-size: 0.9rem; }
+.labels { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.label { font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 1rem; background: #fff1c2; }
+.open { margin-top: 0.5rem; padding: 0.5rem 1rem; border: 0; border-radius: 0.5rem; background: var(--accent); color: #fff; }
+.open:disabled { opacity: 0.5; cursor: default; }
+.recheck { font-size: 0.85rem; color: #2b7a3d; }
+.recheck.stale { color: #8a5a00; }
+.warning { font-size: 0.85rem; font-weight: 600; color: #a4161a; }
+.copy-text { white-space: pre-wrap; font-size: 0.85rem; background: #f4f6f8; padding: 0.6rem; border-radius: 0.5rem; overflow-wrap: anywhere; }

@@ -11,7 +11,7 @@ The stack (`infra/stack.py`, ADR 0003) holds one DynamoDB table and three schedu
 
 Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)).
 
-The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table and calls Bedrock). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
+The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table, calls Bedrock, and reads the seats.aero key to recheck an opened Proposal's seats). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
 
 ## Prerequisites
 
@@ -93,6 +93,14 @@ The page keeps the sign-in for the browser tab only and signs in again after an 
 Open `AppUrl` on a phone or a laptop, describe the trip and send. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
 
 Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the page shows an error and the message can be sent again. Message text is never logged.
+
+### Proposals, Stretch questions, Booked and Stop
+
+A running Brief's thread lists its current Proposals, best first, with every detail: flights, each Booking Group's cabin, program, points per seat and transfer, labels, cash lines, seats left, booking links and the "copy for the group" text (Positioning included), with a Copy button.
+
+- **Opening a Proposal** rechecks its seats with one seats.aero call for that route and day, counted against the Brief's share and recorded in the search record like any search. It doesn't when the share is used up, the Brief has ended, or the same recheck ran in the last 10 minutes; the Proposal then shows the seats last seen and says why. A failed call says so too.
+- **Stretch questions.** When a build of Proposals leaves a Brief with none, and some found flight would make one if a single cabin's Points Limit bent past its Stretch, Travel Scout asks in the thread to go up to the fewest points per seat that would do it. The alerts job emails the question with a link to it (`AppUrl/briefs/<id>#stretch-<n>`), once. Searching carries on within the current limits meanwhile. Only one question waits at a time. **Yes** runs a new version at once with that cabin's Stretch raised (Proposals past the Points Limit are labeled stretched); **No** changes nothing, and that cabin isn't asked about again at that many points or more. The Cash Limit only flags and "arrive by" isn't searched past, so only Points Limits are asked about. Briefs added with the admin command have no thread and are never asked.
+- **Booked** and **Stop** end the Brief: no more searches, Proposals or alerts.
 
 The schedules start as soon as the deploy finishes. With no running Brief, every run does nothing and makes no outside calls.
 
