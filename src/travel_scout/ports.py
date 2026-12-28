@@ -26,17 +26,41 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class AwardSearch:
-    """One award search: a route over a range of departure dates, in any of
-    the given cabins."""
+    """One award search, one call to the award source: every route from any
+    of `origins` to any of `destinations`, over a range of departure dates,
+    in any of the given cabins.
 
-    origin: str
-    destination: str
+    `origins` and `destinations` take one airport code or several; they are
+    kept as sets of codes, so the same airports in any order are the same
+    search."""
+
+    origins: frozenset[str]
+    destinations: frozenset[str]
     first_date: date
     last_date: date
     cabins: frozenset[Cabin]
     # Loyalty Programs to search, as the award source names them. Empty means
     # every program.
     programs: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for name in ("origins", "destinations"):
+            codes = getattr(self, name)
+            if isinstance(codes, str):
+                codes = (codes,)
+            codes = frozenset(code.strip().upper() for code in codes)
+            if not codes:
+                raise ValueError(f"An award search needs {name}.")
+            object.__setattr__(self, name, codes)
+
+    @property
+    def route(self) -> str:
+        """E.g. "NCE to LAX", or "CDG/NCE to JFK/LAX" for several airports."""
+        return f"{'/'.join(sorted(self.origins))} to {'/'.join(sorted(self.destinations))}"
+
+    def covers(self, origin: str, destination: str) -> bool:
+        """Whether a flight from `origin` to `destination` is on its routes."""
+        return origin in self.origins and destination in self.destinations
 
 
 @dataclass(frozen=True)

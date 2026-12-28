@@ -136,7 +136,7 @@ def test_opening_a_proposal_rechecks_its_seats_within_the_briefs_share_and_recor
     opened = world.engine.open_proposal(world.thread_id, listed.proposal_id)
 
     recheck = world.award_source.searches[-1]
-    assert (recheck.origin, recheck.destination) == ("BOS", "HND")
+    assert recheck.route == "BOS to HND"
     assert recheck.first_date == recheck.last_date == date(2027, 3, 5)
     assert world.engine.search_record(world.thread_id)[-1].outcome == Outcome.SEATS
     assert world.thread().calls_used_today == used_before + 1

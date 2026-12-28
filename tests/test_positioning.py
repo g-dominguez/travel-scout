@@ -264,7 +264,7 @@ def test_a_positioning_flight_is_tried_as_an_award_first():
     assert proposal.points == 280_000 + 110_000
     assert not [c for c in prices.calls if c[0] == "flight_fares"]
     [search] = world.engine.search_record(world.brief_id)
-    assert (search.search.origin, search.search.destination) == ("JFK", "LAX")
+    assert search.search.route == "JFK to LAX"
     assert search.search.first_date == search.search.last_date == JULY_18
 
 

@@ -1,9 +1,6 @@
-{"searches": [
-  {"origin": "LHR", "destination": "LAX", "first_date": "2027-07-17", "last_date": "2027-07-19", "programs": []},
-  {"origin": "NCE", "destination": "LAX", "first_date": "2027-07-17", "last_date": "2027-07-17", "programs": []},
-  {"origin": "CDG", "destination": "SFO", "first_date": "2027-07-18", "last_date": "2027-07-19", "programs": ["flyingblue"]},
-  {"origin": "AMS", "destination": "JFK", "first_date": "2027-07-18", "last_date": "2027-07-19", "programs": ["delta", "flyingblue"]},
-  {"origin": "LHR", "destination": "EWR", "first_date": "2027-07-17", "last_date": "2027-07-17", "programs": ["united"]},
-  {"origin": "NCE", "destination": "JFK", "first_date": "2027-07-19", "last_date": "2027-07-19", "programs": []},
-  {"origin": "LHR", "destination": "ORD", "first_date": "2027-07-17", "last_date": "2027-07-17", "programs": []}
+{"picks": [
+  {"origins": ["NCE", "LHR"], "destinations": ["LAX"], "dates": [["2027-07-17", "2027-07-19"], ["2027-07-17", "2027-07-17"]], "programs": []},
+  {"origins": ["CDG", "AMS"], "destinations": ["SFO", "JFK"], "dates": [["2027-07-18", "2027-07-19"]], "programs": ["flyingblue", "delta"]},
+  {"origins": ["NCE", "FCO", "MXP"], "destinations": ["JFK", "EWR", "SFO"], "dates": [["2027-07-19", "2027-07-19"]], "programs": []},
+  {"origins": ["LHR"], "destinations": ["ORD", "LAX"], "dates": [["2027-07-17", "2027-07-17"]], "programs": []}
 ]}

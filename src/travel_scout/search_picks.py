@@ -1,17 +1,25 @@
 """The daily search picks: the model picks a Brief's award searches for the
 day, and code checks every pick before anything runs.
 
-The model picks airports within the Reach, dates within the Brief's dates, and
-which Transfer Partner programs to search. Code refuses any pick outside the
-Reach, outside the Brief's dates, through a program none of the Booking Groups'
-cards reach, or past the Brief's share of today's calls. Cabins aren't the
-model's call: every search covers each Booking Group's Acceptable Cabins.
+The model replies with a few picks, each a set of origin airports, a set of
+destination airports, some date ranges and the Transfer Partner programs to
+search. Code expands each pick into searches: one per date range, each one
+call covering several airports (seats.aero's cached search takes
+comma-separated airports), split so no call covers more than MAX_ROUTES
+airport pairs. The reply stays short whatever the Brief's size: at most
+MAX_PICKS picks of at most MAX_DATE_RANGES ranges each.
+
+Code refuses any pick with an airport outside the Reach, dates outside the
+Brief's dates, a program none of the Booking Groups' cards reach, or a search
+past the Brief's share of today's calls. Cabins aren't the model's call: every
+search covers each Booking Group's Acceptable Cabins.
 
 (The project's design calls this the daily "Plan" step. GLOSSARY.md keeps
 "Plan" for Travel Tabby, so the code says "search picks".)
 """
 
 import json
+import math
 from datetime import date, timedelta
 
 from travel_scout.brief import Brief
@@ -19,6 +27,19 @@ from travel_scout.ports import AwardSearch, SearchPicks, SearchRecord
 
 RECORD_LINES = 60
 """The most distinct past searches shown to the model, most recent first."""
+
+MAX_PICKS = 12
+"""The most picks a reply may hold. With MAX_DATE_RANGES, this keeps the reply
+a few thousand tokens at most, far under the Bedrock adapter's MAX_TOKENS, even
+when every pick names all of a large Reach (seen live: 11 by 15 airports)."""
+
+MAX_DATE_RANGES = 6
+"""The most date ranges one pick may hold."""
+
+MAX_ROUTES = 25
+"""The most airport pairs one call covers. A pick over more is split into
+several calls. seats.aero returns at most 1,000 results a call, one per
+route, day and program, so this keeps a few days' results within one call."""
 
 
 def prompt_for(
@@ -43,9 +64,9 @@ def prompt_for(
     )
     lines = [
         "You pick today's award seat searches for a one-way trip. Each search "
-        "is one call to seats.aero's cached availability: one origin airport, "
-        "one destination airport and a range of departure dates. Searches "
-        "never book anything.",
+        "is one call to seats.aero's cached availability, covering several "
+        f"origin and destination airports (up to {MAX_ROUTES} airport pairs) "
+        "over a range of departure dates. Searches never book anything.",
         "",
         f"Today (UTC): {day}",
         f"Travelers: {sum(len(g.travelers) for g in brief.booking_groups)}, "
@@ -61,7 +82,7 @@ def prompt_for(
         f"Calls left today for this trip: {calls_left} calls. The runner runs "
         f"each search you pick at most once every {_hours(repeat_every)} and "
         "never fills the budget with extra repeats, so calls you don't pick "
-        "searches for go unused. Pick up to that many distinct searches.",
+        "searches for go unused.",
     ]
     if brief.preferences:
         lines.append(f"Preferences (order only): {'; '.join(brief.preferences)}")
@@ -69,19 +90,25 @@ def prompt_for(
     lines += _record_lines(records) or ["(none yet)"]
     lines += [
         "",
-        "Spread the calls: pair every origin airport allowed with every "
-        "destination airport allowed, and cover the allowed dates both as "
-        "the whole range and as single days or short ranges, up to the calls "
-        "left. Start with the starting point to the destination. Favor searches "
-        "that found seats or haven't run lately; a failed call says nothing "
-        "about availability. Restrict a search to programs only when that "
-        "helps; an empty list means every program.",
+        "Reply with a few picks, not a list of searches. A pick names some "
+        "origin airports, some destination airports and some date ranges; "
+        "code turns it into searches: one call for each date range, or more "
+        f"when the pick has over {MAX_ROUTES} airport pairs ({MAX_ROUTES} "
+        "pairs a call). A search picked twice runs once.",
+        "Spread the calls: cover every origin airport allowed and every "
+        "destination airport allowed, and the allowed dates both as the "
+        "whole range and as single days or short ranges, within the calls "
+        "left. Start with the starting point to the destination. Favor "
+        "searches that found seats or haven't run lately; a failed call says "
+        "nothing about availability. Restrict a pick to programs only when "
+        "that helps; an empty list means every program.",
+        f"Keep the reply short: at most {MAX_PICKS} picks, each with at most "
+        f"{MAX_DATE_RANGES} date ranges. No text outside the JSON.",
         "Anything outside the airports, dates or programs above is refused.",
         "",
         "Reply with JSON only, in this form:",
-        '{"searches": [{"origin": "AAA", "destination": "BBB", '
-        '"first_date": "YYYY-MM-DD", "last_date": "YYYY-MM-DD", '
-        '"programs": []}]}',
+        '{"picks": [{"origins": ["AAA", "BBB"], "destinations": ["CCC"], '
+        '"dates": [["YYYY-MM-DD", "YYYY-MM-DD"]], "programs": []}]}',
     ]
     return "\n".join(lines)
 
@@ -111,7 +138,7 @@ def _record_lines(records: list[SearchRecord]) -> list[str]:
         if record.seats_found:
             outcome += f" ({record.seats_found} found)"
         lines.append(
-            f"- {search.origin} to {search.destination}, {search.first_date} to "
+            f"- {search.route}, {search.first_date} to "
             f"{search.last_date}, {programs}: {outcome}; last run "
             f"{record.at:%Y-%m-%d %H:%M} UTC, {runs[search]} run(s)"
         )
@@ -127,12 +154,12 @@ def check_picks(
     programs: frozenset[str],
 ) -> SearchPicks:
     """The model's reply turned into checked searches, with a reason for each
-    pick refused.
+    pick or search refused.
 
     `calls_left` is what remains of the Brief's share of today's calls, and
     `programs` the Loyalty Programs its Booking Groups' cards transfer to.
-    Picks are taken in the model's order, so once the calls run out the
-    later picks are refused.
+    Each search is one call. Searches are taken in the model's order, so
+    once the calls run out the later ones are refused.
     """
     cabins = frozenset(
         cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
@@ -148,28 +175,50 @@ def check_picks(
         )
     searches: list[AwardSearch] = []
     rejected: list[str] = []
-    for number, p in enumerate(picks, start=1):
+    for number, p in enumerate(picks[:MAX_PICKS], start=1):
         try:
-            search = AwardSearch(
-                origin=_airport(p["origin"]),
-                destination=_airport(p["destination"]),
-                first_date=date.fromisoformat(p["first_date"]),
-                last_date=date.fromisoformat(p["last_date"]),
-                cabins=cabins,
-                programs=frozenset(_program(x) for x in p.get("programs") or ()),
-            )
+            origins = _codes(p["origins"], _airport)
+            destinations = _codes(p["destinations"], _airport)
+            ranges = [_date_range(r) for r in p["dates"]]
+            pick_programs = frozenset(_codes(p.get("programs") or [], _program))
+            if not (origins and destinations and ranges):
+                raise ValueError("a pick needs airports at both ends and dates")
         except (KeyError, TypeError, ValueError, AttributeError):
             rejected.append(f"Pick {number} isn't a search code can read")
             continue
-        reason = _refusal(search, brief, programs)
-        if reason is None and search in searches:
-            reason = "picked twice"
-        if reason is None and len(searches) >= calls_left:
-            reason = f"over the Brief's share of today's calls ({calls_left} left)"
+        label = f"{'/'.join(origins)} to {'/'.join(destinations)}"
+        reason = _pick_refusal(origins, destinations, pick_programs, brief, programs)
+        if reason is None and len(ranges) > MAX_DATE_RANGES:
+            reason = f"more than {MAX_DATE_RANGES} date ranges"
         if reason:
-            rejected.append(f"{search.origin} to {search.destination}: {reason}")
-        else:
-            searches.append(search)
+            rejected.append(f"{label}: {reason}")
+            continue
+        for first, last in ranges:
+            reason = _date_refusal(first, last, brief)
+            if reason:
+                rejected.append(f"{label}: {reason}")
+                continue
+            for some_origins, some_destinations in _split(origins, destinations):
+                search = AwardSearch(
+                    origins=some_origins,
+                    destinations=some_destinations,
+                    first_date=first,
+                    last_date=last,
+                    cabins=cabins,
+                    programs=pick_programs,
+                )
+                if search in searches:
+                    reason = "picked twice"
+                elif len(searches) >= calls_left:
+                    reason = (
+                        f"over the Brief's share of today's calls ({calls_left} left)"
+                    )
+                else:
+                    searches.append(search)
+                    continue
+                rejected.append(f"{search.route}: {reason}")
+    if len(picks) > MAX_PICKS:
+        rejected.append(f"Pick {MAX_PICKS + 1} and later: more than {MAX_PICKS} picks")
     return SearchPicks(
         day=day,
         searches=tuple(searches),
@@ -177,6 +226,28 @@ def check_picks(
         brief=brief,
         programs=programs,
     )
+
+
+def _split(
+    origins: list[str], destinations: list[str]
+) -> list[tuple[list[str], list[str]]]:
+    """The pick's airports as blocks of origins by destinations, each block
+    one call of at most MAX_ROUTES airport pairs, in the fewest calls blocks
+    of one shape allow. Every pair falls in exactly one block."""
+    best = None
+    for per_call in range(1, min(len(origins), MAX_ROUTES) + 1):
+        destinations_per_call = MAX_ROUTES // per_call
+        calls = math.ceil(len(origins) / per_call) * math.ceil(
+            len(destinations) / destinations_per_call
+        )
+        if best is None or calls <= best[0]:
+            best = (calls, per_call, destinations_per_call)
+    _, per_call, destinations_per_call = best
+    return [
+        (origins[i : i + per_call], destinations[j : j + destinations_per_call])
+        for i in range(0, len(origins), per_call)
+        for j in range(0, len(destinations), destinations_per_call)
+    ]
 
 
 UNREADABLE = "The model's reply wasn't the JSON asked for."
@@ -192,9 +263,9 @@ def _picks_in(reply: str) -> list | None:
         parsed = json.loads(reply[start : end + 1])
     except json.JSONDecodeError:
         return None
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("searches"), list):
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("picks"), list):
         return None
-    return parsed["searches"]
+    return parsed["picks"]
 
 
 def _airport(code) -> str:
@@ -209,38 +280,61 @@ def _program(name) -> str:
     return name.strip().lower()
 
 
-def _refusal(
-    search: AwardSearch, brief: Brief, programs: frozenset[str]
+def _codes(values, read) -> list[str]:
+    """Each value read, in the model's order, without repeats."""
+    if not isinstance(values, (list, tuple)):
+        raise TypeError("a list is expected")
+    return list(dict.fromkeys(read(v) for v in values))
+
+
+def _date_range(value) -> tuple[date, date]:
+    first, last = value
+    return date.fromisoformat(first), date.fromisoformat(last)
+
+
+def _pick_refusal(
+    origins: list[str],
+    destinations: list[str],
+    pick_programs: frozenset[str],
+    brief: Brief,
+    programs: frozenset[str],
 ) -> str | None:
-    if search.origin not in brief.origin_airports:
+    outside = [a for a in origins if a not in brief.origin_airports]
+    if outside:
         return (
-            f"{search.origin} is outside the Reach at the start "
+            f"{', '.join(outside)} {_is(outside)} outside the Reach at the start "
             f"({_airports(brief.origin, brief.origin_airports)})"
         )
-    if search.destination not in brief.destination_airports:
+    outside = [a for a in destinations if a not in brief.destination_airports]
+    if outside:
         return (
-            f"{search.destination} is outside the Reach at the destination "
-            f"({_airports(brief.destination, brief.destination_airports)})"
+            f"{', '.join(outside)} {_is(outside)} outside the Reach at the "
+            f"destination ({_airports(brief.destination, brief.destination_airports)})"
         )
-    if search.last_date < search.first_date:
+    unreachable = sorted(pick_programs - programs)
+    if unreachable:
+        return f"no Booking Group's cards transfer to {', '.join(unreachable)}"
+    return None
+
+
+def _is(airports: list[str]) -> str:
+    return "is" if len(airports) == 1 else "are"
+
+
+def _date_refusal(first: date, last: date, brief: Brief) -> str | None:
+    if last < first:
+        return f"the last date ({last}) is before the first ({first})"
+    if first < brief.leave_no_earlier_than:
         return (
-            f"the last date ({search.last_date}) is before the first "
-            f"({search.first_date})"
-        )
-    if search.first_date < brief.leave_no_earlier_than:
-        return (
-            f'{search.first_date} is before "leave no earlier than" '
+            f'{first} is before "leave no earlier than" '
             f"({brief.leave_no_earlier_than})"
         )
     last_day = brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
-    if search.last_date > last_day:
+    if last > last_day:
         limit = '"arrive by"'
         if brief.arrive_by_stretch_days:
             limit += " plus its Stretch"
-        return f"{search.last_date} is after {limit} ({last_day})"
-    unreachable = sorted(search.programs - programs)
-    if unreachable:
-        return f"no Booking Group's cards transfer to {', '.join(unreachable)}"
+        return f"{last} is after {limit} ({last_day})"
     return None
 
 

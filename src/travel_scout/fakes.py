@@ -29,7 +29,7 @@ class FakeAwardSource:
     """Answers searches from a list of made-up seats. Records each search.
 
     Set `failing` to fail every call, or add (origin, destination) pairs to
-    `failing_routes` to fail only those, the way an outage would.
+    `failing_routes` to fail any search covering them, the way an outage would.
     """
 
     def __init__(self, seats: list[AwardSeat] | None = None) -> None:
@@ -48,13 +48,15 @@ class FakeAwardSource:
 
     def search(self, search: AwardSearch) -> list[AwardSeat]:
         self.searches.append(search)
-        if self.failing or (search.origin, search.destination) in self.failing_routes:
+        if self.failing or any(
+            search.covers(origin, destination)
+            for origin, destination in self.failing_routes
+        ):
             raise AwardSourceError("made-up outage")
         return [
             seat
             for seat in self._seats
-            if seat.origin == search.origin
-            and seat.destination == search.destination
+            if search.covers(seat.origin, seat.destination)
             and search.first_date <= seat.departs_on <= search.last_date
             and seat.cabin in search.cabins
             and (not search.programs or seat.program in search.programs)

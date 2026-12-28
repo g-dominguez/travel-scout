@@ -90,7 +90,7 @@ The page keeps the sign-in for the browser tab only and signs in again after an 
 
 ## Write a Brief in the chat
 
-Open `AppUrl` on a phone or a laptop, describe the trip and send. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
+Open `AppUrl` on a phone or a laptop, describe the trip and send. A Stretch is read as the most a limit may bend to: "60k-70k a seat" is a Points Limit of 60,000 with a Stretch up to 70,000, and the card shows it that way. A top below its limit is left out, with a note saying so. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
 
 Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the page shows an error and the message can be sent again. Message text is never logged.
 
@@ -147,7 +147,7 @@ Run each job once by hand, in order, and check it before the next. `aws lambda i
    cat /tmp/picks.json
    ```
 
-   Expect `"picked": N` with N above 0 for the Brief. `"picked": 0` with the note means the model call failed or every pick was refused; read the log group.
+   Expect `"picked": N` with N above 0 for the Brief. `"picked": 0` with the note means the model call failed or every pick was refused; read the log group. The model replies with at most 12 picks, each some origin airports, some destination airports and up to 6 date ranges; code turns each into searches of one seats.aero call each, covering up to 25 airport pairs. "Model reply cut off at the token cap" in the log means the reply reached `maxTokens`: nothing is picked that run and the Brief searches its own route.
 
 2. **Searches** (at most one seats.aero call per running Brief per run, and none for a Brief whose every search got an answer in the last 6 hours):
 
@@ -157,7 +157,7 @@ Run each job once by hand, in order, and check it before the next. `aws lambda i
    uv run python -m travel_scout.admin --table $TABLE show BRIEF_ID
    ```
 
-   Expect `calls_today` to have gone up (unless the same searches already ran within 6 hours), and `show` to list the search with outcome `seats`, `no seats` or `failed`. `failed` means the call didn't work (a bad key or an outage), never "no seats".
+   Expect `calls_today` to have gone up (unless the same searches already ran within 6 hours), and `show` to list the search with outcome `seats`, `no seats` or `failed`. A search over several airports shows them joined by `/`, e.g. `CDG/NCE to JFK/LAX`. `failed` means the call didn't work (a bad key or an outage), never "no seats". A warning that seats.aero had more results than one call returns means later results were left out; it should be rare.
 
 3. **Build Proposals** (Bedrock to choose Positioning, Firecrawl for prices):
 
