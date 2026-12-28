@@ -16,6 +16,7 @@ Stop) are added as new kinds with their own optional fields on `Message`.
 """
 
 import json
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -33,6 +34,10 @@ from travel_scout.brief import (
 )
 from travel_scout.codec import encode
 from travel_scout.proposal import ProposalView
+
+logger = logging.getLogger(__name__)
+
+REACH_FIELDS = ("origin_reach", "destination_reach")
 
 # --- The draft -------------------------------------------------------------
 
@@ -67,6 +72,9 @@ class BriefDraft:
     origin_reach: Reach | None = None
     destination_reach: Reach | None = None
     preferences: tuple[str, ...] = ()
+    # Words the Planner used for other airports ("another European hub") that
+    # have no usable airports yet, by Reach field. Each is asked about.
+    reach_words: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def accepted_cabins(self) -> list[Cabin]:
@@ -105,6 +113,9 @@ def missing(draft: BriefDraft) -> list[Ask]:
             found.append(Ask("points_limit", cabin.value))
     if draft.cash_limit_usd is None:
         found.append(Ask("cash_limit"))
+    for name in REACH_FIELDS:
+        if name in draft.reach_words:
+            found.append(Ask(name, draft.reach_words[name]))
     return found
 
 
@@ -301,7 +312,24 @@ the Planner's exact words in the new message that give the value.
 - {"field": "points_limit" | "points_stretch", "cabin": "<cabin>", "value": points per seat}
 - {"field": "cash_limit" | "cash_stretch", "value": US dollars for all Travelers}
 - {"field": "origin_reach" | "destination_reach", "description": "...",
-   "airports": ["IATA", ...]}  Other airports the award flight may start or end at.
+   "airports": ["IATA", ...]}  Other airports the award flight may start
+  (origin_reach) or end (destination_reach) at. When the Planner describes
+  them in plain words ("another European hub", "a US hub and connect to LA",
+  "London or Paris"), propose the concrete IATA airports those words mean:
+  "description" is the Planner's own words, "quote" is where they said it,
+  and "airports" are your proposed codes. The Planner sees and edits them
+  before anything runs, so propose them rather than leaving the Reach out.
+  An airport the trip would reach from the starting point before the award
+  flight is origin_reach ("from another European hub" when the trip starts in
+  Nice). An airport the award flight lands at before connecting on to the
+  destination is destination_reach ("fly into another US hub and connect to
+  LA"). If you can't name airports, list the words under "vague" with the
+  Reach field; never drop them.
+- {"field": "origin_reach" | "destination_reach", "add": ["IATA", ...],
+   "remove": ["IATA", ...]}  Changes airports in the current Reach
+  ("add LGW", "drop MAD").
+- {"field": "origin_reach" | "destination_reach", "value": "none"}  The
+  Planner no longer wants other airports at that end.
 - {"field": "preferences", "value": ["...", ...]}  Order-only preferences,
   such as "no red-eyes". Give the whole list; it replaces the current one."""
 
@@ -349,13 +377,15 @@ QUESTIONS = {
     "points_limit": "What's the most points per seat you'd pay in {about}?",
     "cash_limit": "What's the most cash for all Travelers together, covering "
     "taxes, fees and getting to and from the flights?",
+    "origin_reach": 'Which airports count as "{about}" at the start of the trip?',
+    "destination_reach": 'Which airports count as "{about}" at the end of the trip?',
 }
 
 
 def question_text(ask: Ask) -> str:
     """The code's own wording for one ask."""
     text = QUESTIONS[ask.field].format(about=ask.about)
-    if ask.vague_words:
+    if ask.vague_words and ask.field not in REACH_FIELDS:
         text = f'You said "{ask.vague_words}". ' + text
     return text
 
@@ -441,17 +471,98 @@ def stated(entry: dict, message: str) -> bool:
     return True
 
 
-def apply_extraction(draft: BriefDraft, values: list[dict], message: str) -> BriefDraft:
+def apply_extraction(
+    draft: BriefDraft, values: list[dict], message: str, vague: list[dict] = ()
+) -> BriefDraft:
     """The draft with every value the Planner stated. Anything not stated in
-    the message, or not a valid value, is left out."""
+    the message, or not a valid value, is left out. Reach words the Planner
+    used without usable airports are kept in `reach_words`, so they're asked
+    about instead of dropped."""
+    set_now = set()
     for entry in values:
+        if entry.get("field") in REACH_FIELDS:
+            draft = _apply_reach(draft, entry, message)
+            set_now.add(entry["field"])
+            continue
         if not stated(entry, message):
             continue
         try:
             draft = _apply(draft, entry)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue  # not a value code can use; the ask stays open
+    for entry in vague:
+        name, words = entry.get("field"), str(entry.get("words") or "").strip()
+        if name in REACH_FIELDS and name not in set_now and _in(words, message):
+            # No content in the log: the words are the Planner's.
+            logger.warning("%s refused: vague words, no airports", name)
+            draft = _with_reach_words(draft, name, words)
     return draft
+
+
+def _in(words: str, message: str) -> bool:
+    return bool(_normal(words)) and _normal(words) in _normal(message)
+
+
+def _with_reach_words(draft: BriefDraft, name: str, words: str | None) -> BriefDraft:
+    pending = {k: v for k, v in draft.reach_words.items() if k != name}
+    if words:
+        pending[name] = words
+    return replace(draft, reach_words=pending)
+
+
+def _apply_reach(draft: BriefDraft, entry: dict, message: str) -> BriefDraft:
+    """A Reach entry: the Planner's words with the airports the model proposed
+    for them. The airports needn't be in the message; the words must be. A
+    refused entry is logged without content and, where the Planner's words
+    are known, asked about."""
+    name = entry["field"]
+    if not stated(entry, message):
+        logger.warning("%s refused: quote not in the message", name)
+        return draft
+    quote = str(entry["quote"]).strip()
+    current: Reach | None = getattr(draft, name)
+    pending = draft.reach_words.get(name)
+    description = str(entry.get("description") or "").strip()
+    if not (_in(description, message) or (pending and _normal(description) == _normal(pending))):
+        description = pending or (current.description if current else quote)
+    if str(entry.get("value") or "").strip().lower() == "none":
+        return _with_reach_words(replace(draft, **{name: None}), name, None)
+    try:
+        if "airports" in entry:
+            airports = frozenset(_airport(a) for a in entry["airports"] or ())
+        else:
+            base = current.airports if current else frozenset()
+            added = frozenset(_airport(a) for a in entry.get("add") or ())
+            removed = frozenset(_airport(a) for a in entry.get("remove") or ())
+            airports = (base | added) - removed
+    except (TypeError, ValueError):
+        logger.warning("%s refused: invalid airport code", name)
+        return _with_reach_words(draft, name, description)
+    if not airports:
+        logger.warning("%s refused: no airports", name)
+        return _with_reach_words(draft, name, description)
+    return _with_reach_words(replace(draft, **{name: Reach(description, airports)}), name, None)
+
+
+def reach_notes(old: BriefDraft, new: BriefDraft) -> list[str]:
+    """What the thread says about each Reach this message changed, so the
+    Planner sees the exact airports read from their words."""
+    notes = []
+    for name, end, airport in (
+        ("origin_reach", "the start", new.origin),
+        ("destination_reach", "the destination", new.destination),
+    ):
+        reach = getattr(new, name)
+        if reach == getattr(old, name):
+            continue
+        if reach is None:
+            notes.append(f"Reach at {end}: none now, so only {airport or 'that airport'}.")
+        else:
+            notes.append(
+                f'Reach at {end}: I read "{reach.description}" as '
+                f"{', '.join(sorted(reach.airports))}. Say if you'd add or remove any."
+            )
+    return notes
 
 
 def _airport(value) -> str:
@@ -508,12 +619,6 @@ def _apply(draft: BriefDraft, entry: dict) -> BriefDraft:
         return replace(draft, cash_limit_usd=_whole(value))
     if name == "cash_stretch":
         return replace(draft, cash_stretch_usd=_whole(value))
-    if name in ("origin_reach", "destination_reach"):
-        airports = frozenset(_airport(a) for a in entry["airports"])
-        if not airports:
-            raise ValueError("no airports")
-        reach = Reach(str(entry["description"]).strip(), airports)
-        return replace(draft, **{name: reach})
     if name == "preferences":
         return replace(
             draft, preferences=tuple(str(p).strip() for p in value if str(p).strip())

@@ -470,3 +470,234 @@ def test_the_planners_threads_come_newest_first_with_their_titles():
         (europe, "NCE to LAX by 2027-07-19"),
     ]
     assert engine.threads("someone-else") == []
+
+
+# The two-hubs message the Planner wrote live, word for word. The European hub
+# is where the award flight may start (a Reach at the start); flying into
+# another US hub and connecting to LA is a Reach at the destination.
+HUBS_MESSAGE = (
+    "I need to find rewards seats for 6 to LAX by 7/19/27. On 7/17 our trip is "
+    "ending in Nice, France but rewards seats in premium are limited and "
+    "expensive so we're willing to extend the trip by up to 2 days if there are "
+    "options for premium for 60k-70 per seat from another European hub. As a "
+    "backup option, we're willing to fly into another US hub and connect to LA."
+)
+HUBS_DETAILS = (
+    "Three couples: Ana & Ben, Cleo & Dev, Eli & Fay. We all have Amex. "
+    "Premium economy only, 60k points a seat, $2,500 cash for everyone."
+)
+EUROPE_HUBS = ["LHR", "CDG", "AMS", "FRA", "MAD"]
+US_HUBS = ["JFK", "ORD", "SFO", "DFW"]
+
+
+def hubs_reading(origin_reach: dict, destination_reach: dict | None, vague=()) -> str:
+    """A made-up reading of HUBS_MESSAGE with the given Reach entries."""
+    values = [
+        {"field": "origin", "value": "NCE", "quote": "Nice, France"},
+        {"field": "destination", "value": "LAX", "quote": "LAX"},
+        {"field": "leave_no_earlier_than", "value": "2027-07-17", "quote": "On 7/17"},
+        {"field": "arrive_by", "value": "2027-07-19", "quote": "by 7/19/27"},
+        {"field": "origin_reach", **origin_reach},
+    ]
+    if destination_reach is not None:
+        values.append({"field": "destination_reach", **destination_reach})
+    return extracted(*values, vague=tuple(vague))
+
+
+def hubs_details_reading() -> str:
+    return extracted(
+        {
+            "field": "booking_groups",
+            "groups": [
+                {"travelers": ["Ana", "Ben"]},
+                {"travelers": ["Cleo", "Dev"]},
+                {"travelers": ["Eli", "Fay"]},
+            ],
+            "quote": "Three couples: Ana & Ben, Cleo & Dev, Eli & Fay",
+        },
+        {"field": "card_programs", "travelers": "all", "value": ["Amex"], "quote": "We all have Amex"},
+        {"field": "acceptable_cabins", "travelers": "all", "value": ["premium economy"], "quote": "Premium economy only"},
+        {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k points a seat"},
+        {"field": "cash_limit", "value": 2500, "quote": "$2,500 cash for everyone"},
+    )
+
+
+PROPOSED_HUBS = hubs_reading(
+    {
+        "description": "another European hub",
+        "airports": EUROPE_HUBS,
+        "quote": "from another European hub",
+    },
+    {
+        "description": "another US hub",
+        "airports": US_HUBS,
+        "quote": "fly into another US hub and connect to LA",
+    },
+)
+
+
+def hubs_thread(engine: Engine) -> str:
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+    engine.say(thread_id, HUBS_DETAILS)
+    return thread_id
+
+
+def reach_rows(card) -> list[tuple[str, str]]:
+    return [(r.label, r.value) for r in card.rows if r.label.startswith("Reach")]
+
+
+def test_hubs_in_plain_words_become_reach_airports_the_planner_sees_before_approving():
+    engine = make_engine(FakeModel([PROPOSED_HUBS, "Who's flying?", hubs_details_reading()]))
+
+    thread_id = hubs_thread(engine)
+
+    messages = engine.thread(thread_id).messages
+    assert [(m.kind, m.text) for m in messages[1:3]] == [
+        (
+            MessageKind.NOTE,
+            'Reach at the start: I read "another European hub" as AMS, CDG, '
+            "FRA, LHR, MAD. Say if you'd add or remove any.",
+        ),
+        (
+            MessageKind.NOTE,
+            'Reach at the destination: I read "another US hub" as DFW, JFK, '
+            "ORD, SFO. Say if you'd add or remove any.",
+        ),
+    ]
+    assert messages[3].kind == MessageKind.QUESTION
+    card = messages[-1]
+    assert card.kind == MessageKind.BRIEF_CARD
+    assert reach_rows(card.card) == [
+        ("Reach at the start", "another European hub: AMS, CDG, FRA, LHR, MAD"),
+        ("Reach at the destination", "another US hub: DFW, JFK, ORD, SFO"),
+    ]
+    assert engine.running_brief_ids() == []
+
+    engine.approve_thread(thread_id, version=1)
+
+    brief = engine.running_brief(thread_id)
+    assert (brief.origin, brief.destination) == ("NCE", "LAX")
+    assert brief.origin_airports == {"NCE", "AMS", "CDG", "FRA", "LHR", "MAD"}
+    assert brief.destination_airports == {"LAX", "DFW", "JFK", "ORD", "SFO"}
+
+
+def test_hub_words_without_usable_airports_get_a_question_not_a_silent_drop(caplog):
+    model = FakeModel(
+        [
+            hubs_reading(
+                {"description": "another European hub", "airports": [], "quote": "another European hub"},
+                None,
+                vague=({"field": "destination_reach", "words": "another US hub"},),
+            ),
+            "",  # the model words no question; code asks in its own words
+        ]
+    )
+    engine = make_engine(model)
+
+    with caplog.at_level(logging.WARNING):
+        thread_id = engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    question = engine.thread(thread_id).messages[-1]
+    assert question.kind == MessageKind.QUESTION
+    assert ("origin_reach", "another European hub") in asks(question)
+    assert ("destination_reach", "another US hub") in asks(question)
+    assert '- Which airports count as "another European hub" at the start of the trip?' in question.text
+    assert '- Which airports count as "another US hub" at the end of the trip?' in question.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "origin_reach refused: no airports" in warnings
+    assert "European" not in caplog.text and "LAX" not in caplog.text
+
+
+def test_a_reach_with_a_code_that_isnt_an_airport_is_asked_for_again(caplog):
+    model = FakeModel(
+        [
+            hubs_reading(
+                {"description": "another European hub", "airports": ["LHR", "Paris"], "quote": "another European hub"},
+                {"description": "another US hub", "airports": US_HUBS, "quote": "another US hub"},
+            ),
+            "",
+        ]
+    )
+    engine = make_engine(model)
+
+    with caplog.at_level(logging.WARNING):
+        thread_id = engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    question = engine.thread(thread_id).messages[-1]
+    assert ("origin_reach", "another European hub") in asks(question)
+    assert "destination_reach" not in [field for field, _ in asks(question)]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "origin_reach refused: invalid airport code" in warnings
+
+
+def test_answering_the_reach_question_or_dropping_the_idea_closes_it():
+    model = FakeModel(
+        [
+            hubs_reading(
+                {"description": "another European hub", "airports": [], "quote": "another European hub"},
+                None,
+                vague=({"field": "destination_reach", "words": "another US hub"},),
+            ),
+            "Which airports?",
+            extracted(
+                {"field": "origin_reach", "description": "another European hub", "airports": ["LHR", "CDG", "AMS"], "quote": "London, Paris or Amsterdam"},
+                {"field": "destination_reach", "value": "none", "quote": "forget the US hub idea"},
+            ),
+            "Who's flying?",
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    engine.say(thread_id, "London, Paris or Amsterdam, and forget the US hub idea")
+
+    messages = engine.thread(thread_id).messages
+    assert messages[-2].text == (
+        'Reach at the start: I read "another European hub" as AMS, CDG, LHR. '
+        "Say if you'd add or remove any."
+    )
+    fields = [field for field, _ in asks(messages[-1])]
+    assert "origin_reach" not in fields and "destination_reach" not in fields
+
+
+def test_later_messages_add_and_drop_reach_airports_as_a_new_card_version():
+    model = FakeModel(
+        [
+            PROPOSED_HUBS,
+            "Who's flying?",
+            hubs_details_reading(),
+            extracted(
+                {"field": "origin_reach", "add": ["LGW"], "remove": ["MAD"], "quote": "add LGW and drop MAD"},
+            ),
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = hubs_thread(engine)
+    engine.approve_thread(thread_id, version=1)
+
+    engine.say(thread_id, "Please add LGW and drop MAD")
+
+    thread = engine.thread(thread_id)
+    note, card = thread.messages[-2:]
+    assert note.text == (
+        'Reach at the start: I read "another European hub" as AMS, CDG, FRA, '
+        "LGW, LHR. Say if you'd add or remove any."
+    )
+    assert card.card.version == 2
+    assert reach_rows(card.card)[0] == (
+        "Reach at the start",
+        "another European hub: AMS, CDG, FRA, LGW, LHR",
+    )
+    assert (thread.approved_version, thread.pending_version) == (1, 2)
+    assert "MAD" in engine.running_brief(thread_id).origin_reach.airports
+
+
+def test_the_extraction_prompt_tells_the_model_to_turn_hub_words_into_airports():
+    model = FakeModel([PROPOSED_HUBS, "Who's flying?"])
+    engine = make_engine(model)
+
+    engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    prompt = model.prompts[0]
+    assert "IATA airports" in prompt  # turn hub words into airports
+    assert '"add"' in prompt and '"remove"' in prompt
