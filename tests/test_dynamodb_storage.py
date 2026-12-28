@@ -323,6 +323,41 @@ def test_search_picks_are_none_until_saved_then_the_latest_comes_back(client):
     assert storage(client).search_picks("b2") is None
 
 
+def test_search_picks_keep_the_brief_and_programs_they_were_picked_for(client):
+    picks = SearchPicks(
+        date(2027, 2, 2),
+        (made_up_search(),),
+        brief=europe_brief(),
+        programs=frozenset({"aeroplan", "flyingblue"}),
+    )
+
+    storage(client).save_search_picks("b1", picks)
+
+    assert storage(client).search_picks("b1") == picks
+
+
+def test_search_picks_saved_before_they_kept_their_brief_come_back_without_one(client):
+    # Items written before this change hold only day, searches and rejected.
+    import zlib
+
+    from travel_scout.codec import encode
+
+    old = {"day": "2027-02-02", "searches": [encode(made_up_search())], "rejected": []}
+    client.put_item(
+        TableName=TABLE,
+        Item={
+            "pk": {"S": "BRIEF#b1"},
+            "sk": {"S": "SEARCH_PICKS"},
+            "data": {"B": zlib.compress(json.dumps(old).encode())},
+        },
+    )
+
+    picks = storage(client).search_picks("b1")
+
+    assert picks.searches == (made_up_search(),)
+    assert (picks.brief, picks.programs) == (None, None)
+
+
 def test_alert_history_is_empty_until_saved_then_comes_back(client):
     assert storage(client).alert_history("b1") == AlertHistory()
     noon = datetime(2027, 2, 1, 12, tzinfo=UTC)

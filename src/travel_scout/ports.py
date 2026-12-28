@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
-from travel_scout.brief import BriefHistory, Cabin
+from travel_scout.brief import Brief, BriefHistory, Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
@@ -216,11 +216,19 @@ class FoundSeats:
 @dataclass(frozen=True)
 class SearchPicks:
     """The searches picked for one Brief on one UTC day, after code checked
-    the model's picks. `rejected` says why each refused pick was refused."""
+    the model's picks. `rejected` says why each refused pick was refused.
+
+    `brief` is the approved version they were picked for and `programs` the
+    Loyalty Programs its cards reached then. Picks drive searches only while
+    both still match: a newly approved version, or a changed Transfer
+    Partner list, gets new picks. Picks saved before these were kept have
+    None and are picked again."""
 
     day: date
     searches: tuple[AwardSearch, ...]
     rejected: tuple[str, ...] = ()
+    brief: Brief | None = None
+    programs: frozenset[str] | None = None
 
 
 # --- Storage ----------------------------------------------------------------

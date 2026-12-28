@@ -89,6 +89,9 @@ class World:
             spend_meter=FakeSpendMeter(),
             planner_email="planner@example.com",
             app_url="https://travel-scout.example",
+            # Rounds here stand for later runs; when an identical search
+            # may repeat is tested in test_search_runner and test_search_picks.
+            repeat_interval=timedelta(0),
         )
         self.engine.keep_transfer_partners(PARTNERS)
         self.brief_id = self.engine.draft(brief or europe_brief())

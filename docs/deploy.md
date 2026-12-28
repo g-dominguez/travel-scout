@@ -149,7 +149,7 @@ Run each job once by hand, in order, and check it before the next. `aws lambda i
 
    Expect `"picked": N` with N above 0 for the Brief. `"picked": 0` with the note means the model call failed or every pick was refused; read the log group.
 
-2. **Searches** (one seats.aero call per running Brief per run):
+2. **Searches** (at most one seats.aero call per running Brief per run, and none for a Brief whose every search got an answer in the last 6 hours):
 
    ```sh
    aws lambda invoke --function-name <RunSearchesFunction> --cli-binary-format raw-in-base64-out --payload '{}' /tmp/search.json
@@ -157,7 +157,7 @@ Run each job once by hand, in order, and check it before the next. `aws lambda i
    uv run python -m travel_scout.admin --table $TABLE show BRIEF_ID
    ```
 
-   Expect `calls_today` to have gone up, and `show` to list the search with outcome `seats`, `no seats` or `failed`. `failed` means the call didn't work (a bad key or an outage), never "no seats".
+   Expect `calls_today` to have gone up (unless the same searches already ran within 6 hours), and `show` to list the search with outcome `seats`, `no seats` or `failed`. `failed` means the call didn't work (a bad key or an outage), never "no seats".
 
 3. **Build Proposals** (Bedrock to choose Positioning, Firecrawl for prices):
 

@@ -71,6 +71,9 @@ class World:
             spend_meter=FakeSpendMeter(),
             planner_email="planner@example.com",
             app_url="https://travel-scout.example",
+            # Rounds here stand for later runs; when an identical search
+            # may repeat is tested in test_search_runner and test_search_picks.
+            repeat_interval=timedelta(0),
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList((TransferPartner(CardProgram.CHASE, "aeroplan"),), TODAY)
@@ -85,7 +88,15 @@ class World:
     def pick(self, *searches: AwardSearch) -> None:
         """Today's searches, as the Plan step would have picked them."""
         today = self.clock.now().date()
-        self.storage.save_search_picks(self.brief_id, SearchPicks(today, searches))
+        self.storage.save_search_picks(
+            self.brief_id,
+            SearchPicks(
+                today,
+                searches,
+                brief=self.engine.running_brief(self.brief_id),
+                programs=frozenset({"aeroplan"}),
+            ),
+        )
 
     def search(self, times: int = 1) -> None:
         for _ in range(times):

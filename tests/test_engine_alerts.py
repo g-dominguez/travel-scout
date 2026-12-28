@@ -57,6 +57,9 @@ class Setup:
             spend_meter=FakeSpendMeter(),
             planner_email=PLANNER,
             app_url=APP,
+            # Rounds here stand for later runs; when an identical search
+            # may repeat is tested in test_search_runner and test_search_picks.
+            repeat_interval=timedelta(0),
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList(
