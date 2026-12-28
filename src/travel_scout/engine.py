@@ -846,9 +846,10 @@ class Engine:
             note = "Travel Scout couldn't read that just now. Please send it again."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
-        draft = apply_extraction(thread.draft, values, text, vague)
+        refused: list[str] = []
+        draft = apply_extraction(thread.draft, values, text, vague, notes=refused)
         changed = draft != thread.draft
-        notes = reach_notes(thread.draft, draft)
+        notes = reach_notes(thread.draft, draft) + refused
         thread = replace(thread, draft=draft).add(
             *(self._message(MessageKind.NOTE, note) for note in notes)
         )

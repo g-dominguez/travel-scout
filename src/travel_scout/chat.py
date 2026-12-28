@@ -189,7 +189,9 @@ class StretchQuestion:
     @property
     def text(self) -> str:
         stretch = (
-            f"a Stretch of {self.limit_stretch:,}" if self.limit_stretch else "no Stretch"
+            f"a Stretch up to {self.limit_points + self.limit_stretch:,}"
+            if self.limit_stretch
+            else "no Stretch"
         )
         return (
             f"No Proposal fits the Brief yet. {self.flight} would fit if "
@@ -272,11 +274,11 @@ def card_rows(brief: Brief) -> tuple[CardRow, ...]:
     for cabin, limit in brief.points_limits.items():
         value = f"{limit.points:,} points per seat"
         if limit.stretch:
-            value += f" (Stretch {limit.stretch:,})"
+            value += f", Stretch up to {limit.points + limit.stretch:,}"
         rows.append(CardRow(f"Points Limit, {cabin.value}", value))
     cash = f"${brief.cash_limit.usd:,} for all Travelers"
     if brief.cash_limit.stretch_usd:
-        cash += f" (Stretch ${brief.cash_limit.stretch_usd:,})"
+        cash += f", Stretch up to ${brief.cash_limit.usd + brief.cash_limit.stretch_usd:,}"
     rows.append(CardRow("Cash Limit", cash))
     rows.append(CardRow("Reach at the start", _reach(brief.origin, brief.origin_reach)))
     rows.append(
@@ -309,8 +311,16 @@ the Planner's exact words in the new message that give the value.
 - {"field": "origin" | "destination", "value": "IATA airport code"}
 - {"field": "leave_no_earlier_than" | "arrive_by", "value": "YYYY-MM-DD"}
 - {"field": "arrive_by_stretch_days", "value": days}
-- {"field": "points_limit" | "points_stretch", "cabin": "<cabin>", "value": points per seat}
-- {"field": "cash_limit" | "cash_stretch", "value": US dollars for all Travelers}
+- {"field": "points_limit", "cabin": "<cabin>", "value": points per seat}
+- {"field": "points_stretch_up_to", "cabin": "<cabin>", "value": points per seat}
+  The most points per seat the Planner would pay with the Stretch: the top of
+  a range or an "up to" amount, never the difference.
+  "60k-70k" is points_limit 60000 and points_stretch_up_to 70000.
+  "60k, could stretch 10k" is points_limit 60000 and points_stretch_up_to 70000.
+- {"field": "cash_limit", "value": US dollars for all Travelers}
+- {"field": "cash_stretch_up_to", "value": US dollars for all Travelers}
+  The most cash with the Stretch, read the same way: "$2,500, up to $2,800"
+  is cash_limit 2500 and cash_stretch_up_to 2800.
 - {"field": "origin_reach" | "destination_reach", "description": "...",
    "airports": ["IATA", ...]}  Other airports the award flight may start
   (origin_reach) or end (destination_reach) at. When the Planner describes
@@ -429,9 +439,9 @@ _NUMBER_WORDS = re.compile(
 )
 _NUMERIC = {
     "points_limit",
-    "points_stretch",
+    "points_stretch_up_to",
     "cash_limit",
-    "cash_stretch",
+    "cash_stretch_up_to",
     "arrive_by_stretch_days",
     "leave_no_earlier_than",
     "arrive_by",
@@ -471,14 +481,31 @@ def stated(entry: dict, message: str) -> bool:
     return True
 
 
+class StretchRefused(ValueError):
+    """A Stretch top code can't use. The text tells the Planner why."""
+
+
+_STRETCH_TOPS = ("points_stretch_up_to", "cash_stretch_up_to")
+
+
 def apply_extraction(
-    draft: BriefDraft, values: list[dict], message: str, vague: list[dict] = ()
+    draft: BriefDraft,
+    values: list[dict],
+    message: str,
+    vague: list[dict] = (),
+    notes: list[str] | None = None,
 ) -> BriefDraft:
     """The draft with every value the Planner stated. Anything not stated in
     the message, or not a valid value, is left out. Reach words the Planner
     used without usable airports are kept in `reach_words`, so they're asked
-    about instead of dropped."""
+    about instead of dropped.
+
+    A Stretch comes as the top it may bend to and is kept as the difference
+    from its limit, so limits are read first. A top below its limit, or with
+    no limit yet, is left out and a note for the Planner added to `notes`."""
     set_now = set()
+    # Stable: limits first, then Stretch tops, each in the model's order.
+    values = sorted(values, key=lambda entry: entry.get("field") in _STRETCH_TOPS)
     for entry in values:
         if entry.get("field") in REACH_FIELDS:
             draft = _apply_reach(draft, entry, message)
@@ -488,6 +515,10 @@ def apply_extraction(
             continue
         try:
             draft = _apply(draft, entry)
+        except StretchRefused as refused:
+            logger.warning("%s refused: below its limit or no limit", entry["field"])
+            if notes is not None:
+                notes.append(str(refused))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue  # not a value code can use; the ask stays open
     for entry in vague:
@@ -611,14 +642,36 @@ def _apply(draft: BriefDraft, entry: dict) -> BriefDraft:
         return replace(draft, **{name: date.fromisoformat(str(value))})
     if name == "arrive_by_stretch_days":
         return replace(draft, arrive_by_stretch_days=_whole(value))
-    if name in ("points_limit", "points_stretch"):
+    if name == "points_limit":
         cabin = Cabin(entry["cabin"])
-        attr = "points_limits" if name == "points_limit" else "points_stretches"
-        return replace(draft, **{attr: {**getattr(draft, attr), cabin: _whole(value)}})
+        return replace(draft, points_limits={**draft.points_limits, cabin: _whole(value)})
+    if name == "points_stretch_up_to":
+        cabin = Cabin(entry["cabin"])
+        top = _whole(value)
+        limit = draft.points_limits.get(cabin)
+        if limit is None or top < limit:
+            below = f", which is below its Points Limit of {limit:,}" if limit else ""
+            raise StretchRefused(
+                f"Stretch on {cabin.value}: I read up to {top:,} points per seat"
+                f"{below or ' with no Points Limit yet'}, so I left the Stretch "
+                "out. Say the most you'd pay with the Stretch."
+            )
+        return replace(
+            draft, points_stretches={**draft.points_stretches, cabin: top - limit}
+        )
     if name == "cash_limit":
         return replace(draft, cash_limit_usd=_whole(value))
-    if name == "cash_stretch":
-        return replace(draft, cash_stretch_usd=_whole(value))
+    if name == "cash_stretch_up_to":
+        top = _whole(value)
+        limit = draft.cash_limit_usd
+        if limit is None or top < limit:
+            below = f", which is below the Cash Limit of ${limit:,}" if limit else ""
+            raise StretchRefused(
+                f"Stretch on the Cash Limit: I read up to ${top:,}"
+                f"{below or ' with no Cash Limit yet'}, so I left the Stretch "
+                "out. Say the most you'd pay with the Stretch."
+            )
+        return replace(draft, cash_stretch_usd=top - limit)
     if name == "preferences":
         return replace(
             draft, preferences=tuple(str(p).strip() for p in value if str(p).strip())
