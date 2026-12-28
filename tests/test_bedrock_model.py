@@ -86,3 +86,22 @@ def test_a_reply_with_no_text_raises_model_error():
 
     with pytest.raises(ModelError):
         model.respond("hi")
+
+
+def test_a_reply_cut_off_at_the_token_cap_is_a_failure_not_a_reply(caplog):
+    # Seen live: the search picks reply ran to exactly maxTokens, so its JSON
+    # was cut off and read as "wasn't the JSON asked for".
+    cut_off = text_response({"text": '{"searches": [{"origin": "NC'})
+    cut_off["stopReason"] = "max_tokens"
+    cut_off["usage"]["outputTokens"] = 16_000
+
+    with caplog.at_level("WARNING"), pytest.raises(ModelError) as raised:
+        BedrockModel(client=StubClient(cut_off)).respond("Pick searches")
+
+    assert str(raised.value) == "The model's reply was cut off at the token cap."
+    [record] = caplog.records
+    assert record.levelname == "WARNING"
+    assert record.getMessage() == (
+        "Model reply cut off at the token cap (16000 output tokens)"
+    )
+    assert "searches" not in caplog.text and "Pick" not in caplog.text

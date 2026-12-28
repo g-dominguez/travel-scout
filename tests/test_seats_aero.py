@@ -25,8 +25,8 @@ PE, Y, J = Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY, Cabin.BUSINESS
 
 def bos_hnd(*cabins: Cabin) -> AwardSearch:
     return AwardSearch(
-        origin="BOS",
-        destination="HND",
+        origins="BOS",
+        destinations="HND",
         first_date=date(2027, 3, 1),
         last_date=date(2027, 3, 7),
         cabins=frozenset(cabins),
@@ -182,6 +182,57 @@ def test_sends_the_route_dates_and_flight_details_request():
     assert params["include_trips"] == "true"
     assert params["min_cabin_pct"] == "0"  # so Mixed Cabin flights come back, labeled
     assert params["take"] == "1000"
+
+
+def test_one_search_sends_several_origins_and_destinations_comma_separated():
+    # https://developers.seats.aero/reference/cached-search: origin_airport and
+    # destination_airport are "Comma-delimited if multiple, such as SFO,LAX".
+    urlopen = fixture("empty.json")
+    search = replace(
+        bos_hnd(J),
+        origins=frozenset({"JFK", "BOS"}),
+        destinations=frozenset({"NRT", "HND"}),
+    )
+    source(urlopen).search(search)
+
+    params = sent_params(urlopen)
+    assert params["origin_airport"] == "BOS,JFK"
+    assert params["destination_airport"] == "HND,NRT"
+
+
+def test_seats_on_every_route_of_a_several_airport_search_come_back():
+    items = [
+        {
+            "Date": "2027-03-02",
+            "Source": "aeroplan",
+            "Route": {"OriginAirport": origin, "DestinationAirport": destination},
+            "JAvailable": True,
+            "JMileageCost": "85000",
+            "JRemainingSeats": 2,
+        }
+        for origin, destination in [("BOS", "HND"), ("JFK", "NRT")]
+    ]
+    search = replace(
+        bos_hnd(J), origins=frozenset({"BOS", "JFK"}), destinations=frozenset({"HND", "NRT"})
+    )
+
+    seats = source(answering({"data": items, "hasMore": False})).search(search)
+
+    assert sorted((s.origin, s.destination) for s in seats) == [
+        ("BOS", "HND"),
+        ("JFK", "NRT"),
+    ]
+
+
+def test_more_results_than_one_page_holds_is_logged_without_content(caplog):
+    # Only the first 1,000 results come back; paging would spend more calls.
+    with caplog.at_level("WARNING"):
+        source(answering({"data": [], "hasMore": True})).search(bos_hnd(J))
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "seats.aero had more results than one call returns (take=1000); "
+        "the rest were left out"
+    ]
 
 
 def test_one_cabin_is_sent_as_seats_aeros_cabin_name():

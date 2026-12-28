@@ -3,6 +3,7 @@ fresh Storage on the same table reads back the same. DynamoDB is moto's
 in-process stand-in, so nothing leaves the machine. Data is made up."""
 
 import json
+import zlib
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +21,7 @@ from travel_scout.brief import (
     EndReason,
     PointsLimit,
 )
+from travel_scout.codec import encode
 from travel_scout.dynamodb import DynamoDbStorage, create_table
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
@@ -118,7 +120,7 @@ def test_found_seats_come_back_per_search_and_a_save_replaces_only_that_search(
     client,
 ):
     noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
-    nice, paris = made_up_search(), made_up_search(origin="CDG")
+    nice, paris = made_up_search(), made_up_search(origins="CDG")
     storage(client).save_found_seats(
         "b1", FoundSeats(nice, noon, (made_up_seat(), made_up_seat(stops=0)))
     )
@@ -133,7 +135,7 @@ def test_found_seats_come_back_per_search_and_a_save_replaces_only_that_search(
     storage(client).save_found_seats("b1", replaced)
 
     found = storage(client).found_seats("b1")
-    assert sorted(found, key=lambda f: f.search.origin) == [
+    assert sorted(found, key=lambda f: f.search.route) == [
         FoundSeats(paris, noon, (made_up_seat(origin="CDG"),)),
         replaced,
     ]
@@ -142,16 +144,66 @@ def test_found_seats_come_back_per_search_and_a_save_replaces_only_that_search(
 
 def test_dropping_one_searchs_seats_keeps_the_others(client):
     noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
-    nice, paris = made_up_search(), made_up_search(origin="CDG")
+    nice, paris = made_up_search(), made_up_search(origins="CDG")
     storage(client).save_found_seats("b1", FoundSeats(nice, noon, (made_up_seat(),)))
     storage(client).save_found_seats("b1", FoundSeats(paris, noon, (made_up_seat(),)))
 
     storage(client).drop_found_seats("b1", nice)
-    storage(client).drop_found_seats("b1", made_up_search(origin="MXP"))  # never saved
+    storage(client).drop_found_seats("b1", made_up_search(origins="MXP"))  # never saved
 
     assert storage(client).found_seats("b1") == [
         FoundSeats(paris, noon, (made_up_seat(),))
     ]
+
+
+def test_a_search_over_several_airports_keeps_and_drops_its_seats(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    hubs = made_up_search(
+        origins=frozenset({"NCE", "CDG"}), destinations=frozenset({"LAX", "JFK"})
+    )
+    found = FoundSeats(hubs, noon, (made_up_seat(origin="CDG", destination="JFK"),))
+    storage(client).save_found_seats("b1", found)
+    storage(client).record_search(SearchRecord("b1", hubs, noon, Outcome.SEATS, 1))
+
+    assert storage(client).found_seats("b1") == [found]
+    assert storage(client).search_records(since=EPOCH)[0].search == hubs
+    storage(client).drop_found_seats("b1", hubs)
+    assert storage(client).found_seats("b1") == []
+
+
+def test_seats_saved_before_searches_covered_several_airports_are_read_and_dropped(
+    client,
+):
+    # Stored live with one airport at each end, under "origin" and
+    # "destination". Their sort key must stay the same so a drop still finds them.
+    old_search = {
+        "origin": "NCE",
+        "destination": "LAX",
+        "first_date": "2027-07-17",
+        "last_date": "2027-07-19",
+        "cabins": ["economy", "premium economy"],
+        "programs": ["aeroplan", "flyingblue"],
+    }
+    seat = encode(made_up_seat())
+    client.put_item(
+        TableName=TABLE,
+        Item={
+            "pk": {"S": "BRIEF#b1"},
+            "sk": {"S": "SEATS#" + json.dumps(old_search, separators=(",", ":"), sort_keys=True)},
+            "data": {
+                "B": zlib.compress(
+                    json.dumps(
+                        {"search": old_search, "at": "2027-02-01T12:00:00+00:00", "seats": [seat]}
+                    ).encode()
+                )
+            },
+        },
+    )
+
+    [found] = storage(client).found_seats("b1")
+    assert found.search == made_up_search()
+    storage(client).drop_found_seats("b1", found.search)
+    assert storage(client).found_seats("b1") == []
 
 
 def made_up_proposal() -> Proposal:
@@ -222,8 +274,8 @@ def test_the_transfer_partner_list_is_none_until_kept_then_comes_back(client):
 
 def made_up_search(**changes) -> AwardSearch:
     values = dict(
-        origin="NCE",
-        destination="LAX",
+        origins="NCE",
+        destinations="LAX",
         first_date=date(2027, 7, 17),
         last_date=date(2027, 7, 19),
         cabins=frozenset({Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY}),
@@ -240,7 +292,7 @@ def test_the_search_record_comes_back_oldest_first_whatever_order_it_was_added(
     earlier = SearchRecord(
         "b1", made_up_search(), noon - timedelta(minutes=5), Outcome.SEATS, 4
     )
-    same_time = SearchRecord("b1", made_up_search(origin="CDG"), noon, Outcome.NO_SEATS)
+    same_time = SearchRecord("b1", made_up_search(origins="CDG"), noon, Outcome.NO_SEATS)
 
     for record in (later, earlier, same_time):
         storage(client).record_search(record)
@@ -255,7 +307,7 @@ def test_a_day_of_searches_comes_back_whole_and_in_order(client):
     records = [
         SearchRecord(
             "b1",
-            made_up_search(origin=f"A{i:02}"),
+            made_up_search(origins=f"A{i:02}"),
             noon + timedelta(seconds=i),
             Outcome.NO_SEATS,
         )
@@ -312,7 +364,7 @@ def test_search_picks_are_none_until_saved_then_the_latest_comes_back(client):
     yesterday = SearchPicks(date(2027, 2, 1), (made_up_search(),))
     today = SearchPicks(
         date(2027, 2, 2),
-        (made_up_search(), made_up_search(origin="CDG", programs=frozenset())),
+        (made_up_search(), made_up_search(origins="CDG", programs=frozenset())),
         rejected=("LHR is outside the Reach",),
     )
 
@@ -386,12 +438,11 @@ def test_the_engine_runs_search_picks_then_searches_then_proposals_on_dynamodb(
     noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
     reply = json.dumps(
         {
-            "searches": [
+            "picks": [
                 {
-                    "origin": "NCE",
-                    "destination": "LAX",
-                    "first_date": "2027-07-18",
-                    "last_date": "2027-07-18",
+                    "origins": ["NCE"],
+                    "destinations": ["LAX"],
+                    "dates": [["2027-07-18", "2027-07-18"]],
                     "programs": ["aeroplan"],
                 }
             ]
@@ -427,7 +478,7 @@ def test_the_engine_runs_search_picks_then_searches_then_proposals_on_dynamodb(
     engine().run_due_searches()
     engine().build_proposals()
 
-    assert engine().todays_searches(brief_id).searches[0].origin == "NCE"
+    assert engine().todays_searches(brief_id).searches[0].origins == {"NCE"}
     assert [r.outcome for r in engine().search_record(brief_id)] == [Outcome.SEATS]
     [proposal] = engine().proposals(brief_id)
     assert proposal.flight_numbers == "XX100, YY200"

@@ -98,7 +98,7 @@ def _show(engine: Engine, brief_id: str, out) -> None:
         )
         for search in picks.searches:
             print(
-                f"- {search.origin} to {search.destination}, "
+                f"- {search.route}, "
                 f"{search.first_date} to {search.last_date}",
                 file=out,
             )
@@ -106,8 +106,8 @@ def _show(engine: Engine, brief_id: str, out) -> None:
     print(f"Searches recorded in the last 14 days: {len(records)}", file=out)
     for record in records[-5:]:
         print(
-            f"- {record.at:%Y-%m-%d %H:%M} UTC {record.search.origin} to "
-            f"{record.search.destination}: {record.outcome.value}",
+            f"- {record.at:%Y-%m-%d %H:%M} UTC {record.search.route}: "
+            f"{record.outcome.value}",
             file=out,
         )
     proposals = engine.proposals(brief_id)

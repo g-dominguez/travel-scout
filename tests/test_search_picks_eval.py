@@ -1,7 +1,9 @@
 """Eval of the daily search picks on the Europe Brief, over several days of
 recorded model replies (made up; see tests/fixtures/search_picks/README.md).
 
-Each day the Engine asks the model, checks its picks, and the runner runs
+Each day the Engine asks the model, checks its picks (each a few airports at
+each end over some date ranges, expanded by code into searches of one call
+each), and the runner runs
 them every 2 minutes from 06:00 to midnight UTC. The eval checks every day's
 accepted picks cover the monitor's two searches (NCE to LAX and LHR to LAX in
 premium economy on July 17) plus other airports and dates within the Reach,
@@ -116,7 +118,7 @@ DAYS = run_days()
 
 def covers(search: AwardSearch, origin: str, destination: str) -> bool:
     return (
-        (search.origin, search.destination) == (origin, destination)
+        search.covers(origin, destination)
         and search.first_date <= MONITOR_DATE <= search.last_date
         and MONITOR_CABIN in search.cabins
     )
@@ -141,8 +143,8 @@ def test_each_day_tries_other_airports_and_dates_within_the_reach(day):
     picks, _ = DAYS[day]
     brief = eval_brief()
 
-    origins = {s.origin for s in picks.searches}
-    destinations = {s.destination for s in picks.searches}
+    origins = {a for s in picks.searches for a in s.origins}
+    destinations = {a for s in picks.searches for a in s.destinations}
     dates = {
         s.first_date + timedelta(days=n)
         for s in picks.searches
@@ -152,8 +154,8 @@ def test_each_day_tries_other_airports_and_dates_within_the_reach(day):
     assert destinations - {"LAX"}, "no other destination airport"
     assert dates - {MONITOR_DATE}, "no other date"
     for s in picks.searches:  # code only lets through what the Brief allows
-        assert s.origin in brief.origin_airports
-        assert s.destination in brief.destination_airports
+        assert s.origins <= brief.origin_airports
+        assert s.destinations <= brief.destination_airports
         assert brief.leave_no_earlier_than <= s.first_date <= s.last_date <= brief.arrive_by
 
 
@@ -176,14 +178,14 @@ def test_the_days_together_reach_every_airport_in_the_reach():
     brief = eval_brief()
     searches = [s for picks, _ in DAYS for s in picks.searches]
 
-    assert {s.origin for s in searches} == brief.origin_airports
-    assert {s.destination for s in searches} == brief.destination_airports
+    assert {a for s in searches for a in s.origins} == brief.origin_airports
+    assert {a for s in searches for a in s.destinations} == brief.destination_airports
 
 
 def test_picks_outside_the_reach_were_refused_not_run():
     rejected = [reason for picks, _ in DAYS for reason in picks.rejected]
 
     assert rejected == [
-        "LHR to ORD: ORD is outside the Reach at the destination "
+        "LHR to ORD/LAX: ORD is outside the Reach at the destination "
         "(LAX, EWR, JFK, SFO)"
     ]

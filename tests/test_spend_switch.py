@@ -62,12 +62,11 @@ POSITIONING_REPLY = json.dumps(
 )
 PICKS_REPLY = json.dumps(
     {
-        "searches": [
+        "picks": [
             {
-                "origin": "NCE",
-                "destination": "JFK",
-                "first_date": "2027-07-18",
-                "last_date": "2027-07-18",
+                "origins": ["NCE"],
+                "destinations": ["JFK"],
+                "dates": [["2027-07-18", "2027-07-18"]],
                 "programs": [],
             }
         ]

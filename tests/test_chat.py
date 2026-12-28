@@ -6,6 +6,7 @@ import logging
 import json
 from datetime import datetime, timezone
 
+from travel_scout.brief import Cabin
 from travel_scout.chat import MessageKind
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
@@ -226,10 +227,10 @@ def europe_replies() -> list[str]:
         extracted(
             {"field": "leave_no_earlier_than", "value": "2027-07-17", "quote": "no earlier than July 17"},
             {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k points a seat in premium economy"},
-            {"field": "points_stretch", "cabin": "premium economy", "value": 10000, "quote": "stretch 10k"},
+            {"field": "points_stretch_up_to", "cabin": "premium economy", "value": 70000, "quote": "could stretch 10k"},
             {"field": "points_limit", "cabin": "economy", "value": 35000, "quote": "35k in economy"},
             {"field": "cash_limit", "value": 2500, "quote": "$2,500 cash for everyone"},
-            {"field": "cash_stretch", "value": 300, "quote": "stretch $300"},
+            {"field": "cash_stretch_up_to", "value": 2800, "quote": "stretch $300"},
             {"field": "origin_reach", "description": "European hubs reachable from Nice", "airports": ["CDG", "FCO", "MXP"], "quote": "start from CDG, FCO or MXP"},
             {"field": "destination_reach", "description": "US hubs with a same-day connection to LAX", "airports": ["JFK", "EWR", "SFO"], "quote": "land at JFK, EWR or SFO"},
             {"field": "preferences", "value": ["no red-eyes"], "quote": "No red-eyes"},
@@ -318,8 +319,8 @@ def test_the_brief_card_shows_every_exact_value():
         ("From", "NCE, leaving no earlier than 2027-07-17"),
         ("To", "LAX, arriving by 2027-07-19"),
         ("Points Limit, economy", "35,000 points per seat"),
-        ("Points Limit, premium economy", "60,000 points per seat (Stretch 10,000)"),
-        ("Cash Limit", "$2,500 for all Travelers (Stretch $300)"),
+        ("Points Limit, premium economy", "60,000 points per seat, Stretch up to 70,000"),
+        ("Cash Limit", "$2,500 for all Travelers, Stretch up to $2,800"),
         ("Reach at the start", "European hubs reachable from Nice: CDG, FCO, MXP"),
         ("Reach at the destination", "US hubs with a same-day connection to LAX: EWR, JFK, SFO"),
         ("Preferences", "no red-eyes"),
@@ -379,7 +380,7 @@ def test_changing_an_approved_brief_is_a_new_version_that_runs_only_once_approve
     thread = engine.thread(thread_id)
     card = thread.messages[-1]
     assert card.card.version == 2
-    assert ("Cash Limit", "$3,000 for all Travelers (Stretch $300)") in [
+    assert ("Cash Limit", "$3,000 for all Travelers, Stretch up to $3,300") in [
         (row.label, row.value) for row in card.card.rows
     ]
     assert (thread.approved_version, thread.pending_version) == (1, 2)
@@ -701,3 +702,123 @@ def test_the_extraction_prompt_tells_the_model_to_turn_hub_words_into_airports()
     prompt = model.prompts[0]
     assert "IATA airports" in prompt  # turn hub words into airports
     assert '"add"' in prompt and '"remove"' in prompt
+
+
+# --- Stretch: how far a limit may bend, read as the top it may bend to -------
+
+PREMIUM_RANGE = "Premium economy for 60k-70 per seat, $2,500 cash, up to $2,800."
+
+
+def premium_range_thread(engine: Engine) -> str:
+    """HUBS_DETAILS read first, then a message giving a range for premium."""
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+    engine.say(thread_id, HUBS_DETAILS)
+    engine.say(thread_id, PREMIUM_RANGE)
+    return thread_id
+
+
+def range_replies(*values: dict) -> list[str]:
+    """The live HUBS_MESSAGE thread to its first card, then `values` read
+    from PREMIUM_RANGE."""
+    return [PROPOSED_HUBS, "Who's flying?", hubs_details_reading(), extracted(*values)]
+
+
+def test_a_range_is_the_limit_with_a_stretch_up_to_its_top():
+    # Seen live: "premium for 60k-70 per seat" was stored as a Stretch of
+    # 70,000 on top of 60,000, so seats up to 130,000 passed as "stretched".
+    engine = make_engine(
+        FakeModel(
+            range_replies(
+                {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k-70 per seat"},
+                {"field": "points_stretch_up_to", "cabin": "premium economy", "value": 70000, "quote": "60k-70 per seat"},
+            )
+        )
+    )
+    thread_id = premium_range_thread(engine)
+
+    card = engine.thread(thread_id).messages[-1].card
+    rows = dict((row.label, row.value) for row in card.rows)
+    assert rows["Points Limit, premium economy"] == (
+        "60,000 points per seat, Stretch up to 70,000"
+    )
+    engine.approve_thread(thread_id, version=card.version)
+    limit = engine.running_brief(thread_id).points_limits[Cabin.PREMIUM_ECONOMY]
+    assert (limit.points, limit.stretch) == (60_000, 10_000)
+
+
+def test_the_stretch_top_is_read_after_the_limit_whatever_order_the_model_gives():
+    engine = make_engine(
+        FakeModel(
+            range_replies(
+                {"field": "points_stretch_up_to", "cabin": "premium economy", "value": 70000, "quote": "60k-70 per seat"},
+                {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k-70 per seat"},
+            )
+        )
+    )
+    thread_id = premium_range_thread(engine)
+
+    rows = dict((r.label, r.value) for r in engine.thread(thread_id).messages[-1].card.rows)
+    assert rows["Points Limit, premium economy"] == (
+        "60,000 points per seat, Stretch up to 70,000"
+    )
+
+
+def test_a_stretch_top_below_the_limit_is_refused_and_the_planner_is_told():
+    engine = make_engine(
+        FakeModel(
+            range_replies(
+                {"field": "points_stretch_up_to", "cabin": "premium economy", "value": 10000, "quote": "60k-70 per seat"},
+                {"field": "cash_stretch_up_to", "value": 300, "quote": "up to $2,800"},
+            )
+        )
+    )
+    thread_id = premium_range_thread(engine)
+
+    messages = engine.thread(thread_id).messages
+    notes = [m.text for m in messages if m.kind == MessageKind.NOTE]
+    assert (
+        "Stretch on premium economy: I read up to 10,000 points per seat, "
+        "which is below its Points Limit of 60,000, so I left the Stretch out. "
+        "Say the most you'd pay with the Stretch."
+    ) in notes
+    assert (
+        "Stretch on the Cash Limit: I read up to $300, which is below the "
+        "Cash Limit of $2,500, so I left the Stretch out. Say the most you'd "
+        "pay with the Stretch."
+    ) in notes
+    # Nothing else changed, so the card from before stands, with no Stretch.
+    assert messages[-1].text == "Nothing in the Brief changed. Its latest card is above."
+    [card] = [m.card for m in messages if m.kind == MessageKind.BRIEF_CARD]
+    rows = dict((r.label, r.value) for r in card.rows)
+    assert rows["Points Limit, premium economy"] == "60,000 points per seat"
+    assert rows["Cash Limit"] == "$2,500 for all Travelers"
+
+
+def test_a_cash_ceiling_is_the_cash_limit_with_a_stretch_up_to_it():
+    engine = make_engine(
+        FakeModel(
+            range_replies(
+                {"field": "cash_stretch_up_to", "value": 2800, "quote": "up to $2,800"},
+            )
+        )
+    )
+    thread_id = premium_range_thread(engine)
+
+    card = engine.thread(thread_id).messages[-1].card
+    rows = dict((r.label, r.value) for r in card.rows)
+    assert rows["Cash Limit"] == "$2,500 for all Travelers, Stretch up to $2,800"
+    engine.approve_thread(thread_id, version=card.version)
+    cash = engine.running_brief(thread_id).cash_limit
+    assert (cash.usd, cash.stretch_usd) == (2_500, 300)
+
+
+def test_the_extraction_prompt_asks_for_the_stretch_as_the_top_of_the_range():
+    model = FakeModel([PROPOSED_HUBS, "Who's flying?"])
+    engine = make_engine(model)
+
+    engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    prompt = model.prompts[0]
+    assert '"points_stretch_up_to"' in prompt and '"cash_stretch_up_to"' in prompt
+    assert '"60k-70k" is points_limit 60000 and points_stretch_up_to 70000' in prompt
+    assert '"points_stretch"' not in prompt

@@ -14,6 +14,8 @@ aaafe90bea10e10bfc7a12496baf0e9eed0a4e38, and adapted:
   An empty list always means the search ran and found nothing.
 - A search limited to some Loyalty Programs sends them as seats.aero's
   `sources`.
+- A search over several origins or destinations sends them comma-separated
+  in one call, as the cached search reference allows.
 - Taxes keep their currency: seats.aero quotes some programs in EUR or others.
 
 Fixes made to the original are copied across by hand. Note the new commit
@@ -24,6 +26,7 @@ data (ADR 0001).
 """
 
 import json
+import logging
 import os
 import urllib.error
 import urllib.parse
@@ -35,6 +38,8 @@ from decimal import Decimal
 from travel_scout.brief import Cabin
 from travel_scout.money import Money
 from travel_scout.ports import AwardSearch, AwardSeat, AwardSourceError
+
+logger = logging.getLogger(__name__)
 
 API_URL = "https://seats.aero/partnerapi/search"
 TIMEOUT_SECONDS = 20
@@ -87,8 +92,14 @@ class SeatsAeroAwardSource:
         if not isinstance(items, list):
             # Without this, an unexpected answer would look like "nothing found"
             raise AwardSourceError("seats.aero sent a response without a list of results.")
-        # take=1000 makes `hasMore` rare for one route and a few weeks of dates.
-        # Paging through the rest would spend calls; decide that with the budget.
+        if response.get("hasMore"):
+            # take=1000 makes this rare: search picks keep each call to a few
+            # airport pairs (search_picks.MAX_ROUTES). Paging through the rest
+            # would spend calls the budget doesn't count, so they're left out.
+            logger.warning(
+                "seats.aero had more results than one call returns (take=1000); "
+                "the rest were left out"
+            )
 
         seats = find_award_seats(items, search.cabins)
         seats.sort(key=lambda s: (s.points_per_seat, s.departs_on, s.departs_at or ""))
@@ -123,8 +134,10 @@ class SeatsAeroAwardSource:
 
 def build_params(search: AwardSearch) -> dict:
     params = {
-        "origin_airport": search.origin,
-        "destination_airport": search.destination,
+        # Comma-delimited when several, per the cached search reference:
+        # https://developers.seats.aero/reference/cached-search
+        "origin_airport": ",".join(sorted(search.origins)),
+        "destination_airport": ",".join(sorted(search.destinations)),
         "start_date": search.first_date.isoformat(),
         "end_date": search.last_date.isoformat(),
         # 0 lets Mixed Cabin flights through, so they can be labeled instead of hidden

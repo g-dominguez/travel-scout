@@ -106,7 +106,7 @@ def calls_for(setup: Setup, brief) -> int:
     return sum(
         1
         for search in setup.award_source.searches
-        if (search.origin, search.destination) == (brief.origin, brief.destination)
+        if search.route == f"{brief.origin} to {brief.destination}"
     )
 
 

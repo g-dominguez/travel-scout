@@ -3,7 +3,8 @@ storage adapters. Decoding is driven by the dataclasses' type hints, so a new
 field needs no change here as long as its type is one handled below.
 
 Handled: str, int, bool, Decimal, date, datetime, Enums, X | None, tuple[X, ...],
-fixed tuples, frozenset[X], Mapping[K, V], nested dataclasses and BriefHistory.
+fixed tuples, frozenset[X], Mapping[K, V], nested dataclasses, BriefHistory and
+AwardSearch (kept in the form stored before it covered several airports).
 """
 
 import dataclasses
@@ -14,7 +15,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 
-from travel_scout.brief import Brief, BriefHistory, EndReason
+from travel_scout.brief import Brief, BriefHistory, Cabin, EndReason
+from travel_scout.ports import AwardSearch
 
 
 def encode(value):
@@ -29,6 +31,19 @@ def encode(value):
         return value.isoformat()
     if isinstance(value, date):
         return value.isoformat()
+    if isinstance(value, AwardSearch):
+        # Airports as one comma-separated text per end, under the names used
+        # when a search had one airport at each end. A one-airport search
+        # encodes exactly as it did then, so the found seats stored under it
+        # keep their key.
+        return {
+            "origin": ",".join(sorted(value.origins)),
+            "destination": ",".join(sorted(value.destinations)),
+            "first_date": encode(value.first_date),
+            "last_date": encode(value.last_date),
+            "cabins": encode(value.cabins),
+            "programs": encode(value.programs),
+        }
     if isinstance(value, BriefHistory):
         return {
             "versions": [encode(v) for v in value.versions],
@@ -57,6 +72,15 @@ def decode(kind, data):
             versions=tuple(decode(Brief, v) for v in data["versions"]),
             approved_version=data["approved_version"],
             ended_because=decode(EndReason | None, data["ended_because"]),
+        )
+    if kind is AwardSearch:
+        return AwardSearch(
+            origins=data["origin"].split(","),
+            destinations=data["destination"].split(","),
+            first_date=date.fromisoformat(data["first_date"]),
+            last_date=date.fromisoformat(data["last_date"]),
+            cabins=decode(frozenset[Cabin], data["cabins"]),
+            programs=decode(frozenset[str], data.get("programs", [])),
         )
     origin = typing.get_origin(kind)
     args = typing.get_args(kind)

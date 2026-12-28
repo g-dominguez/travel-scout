@@ -18,7 +18,8 @@ from travel_scout.fakes import (
     FakeSpendMeter,
     InMemoryStorage,
 )
-from travel_scout.ports import AwardSearch, SearchPicks
+from travel_scout.ports import AwardSearch, AwardSeat, SearchPicks
+from travel_scout.search_picks import MAX_DATE_RANGES, MAX_PICKS, MAX_ROUTES
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import europe_brief, solo_brief
@@ -27,18 +28,37 @@ NOON = datetime(2027, 2, 1, 12, tzinfo=timezone.utc)
 PE_AND_Y = frozenset({Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY})
 
 
-def pick(origin, destination, first, last, programs=()) -> dict:
+def group(origins, destinations, *dates: tuple[str, str], programs=()) -> dict:
+    """One pick in the model's reply: every route from `origins` to
+    `destinations`, over each (first, last) range of dates."""
     return {
-        "origin": origin,
-        "destination": destination,
-        "first_date": first,
-        "last_date": last,
+        "origins": list(origins),
+        "destinations": list(destinations),
+        "dates": [list(d) for d in dates],
         "programs": list(programs),
     }
 
 
+def made_up_seat(origin: str, destination: str, on: date) -> AwardSeat:
+    return AwardSeat(
+        program="aeroplan",
+        origin=origin,
+        destination=destination,
+        departs_on=on,
+        cabin=Cabin.PREMIUM_ECONOMY,
+        points_per_seat=55_000,
+        taxes_per_seat=None,
+        seats_left=6,
+    )
+
+
+def pick(origin, destination, first, last, programs=()) -> dict:
+    """A pick of one route over one range of dates."""
+    return group([origin], [destination], (first, last), programs=programs)
+
+
 def reply(*picks: dict) -> str:
-    return json.dumps({"searches": list(picks)})
+    return json.dumps({"picks": list(picks)})
 
 
 class Setup:
@@ -157,7 +177,7 @@ def test_picks_outside_the_reach_are_rejected():
         pick("NCE", "ORD", "2027-07-17", "2027-07-17"),  # nor is ORD
     )
 
-    assert [(s.origin, s.destination) for s in picks.searches] == [("CDG", "SFO")]
+    assert [s.route for s in picks.searches] == ["CDG to SFO"]
     assert picks.rejected == (
         "LHR to LAX: LHR is outside the Reach at the start "
         "(NCE, CDG, FCO, MXP)",
@@ -305,7 +325,7 @@ def test_when_the_model_fails_the_brief_is_asked_about_again_later_that_day(capl
 def test_a_pick_code_cant_read_is_refused_and_the_rest_are_kept():
     picks = picked(
         solo_brief(),
-        {"origin": "BOS", "destination": "HND", "first_date": "March 2"},
+        {"origins": ["BOS"], "destinations": ["HND"], "dates": [["March 2"]]},
         pick("bos", "hnd", "2027-03-02", "2027-03-04", ["Aeroplan"]),
     )
 
@@ -374,12 +394,9 @@ def test_approving_a_new_version_picks_again_that_day_for_the_new_version():
     assert "NCE, CDG, FCO, MXP" in setup.model.prompts[1]  # version 2's Reach
     assert "599 calls" in setup.model.prompts[1]  # what is left today
     picks = setup.engine.todays_searches(brief_id)
-    assert [(s.origin, s.destination) for s in picks.searches] == [
-        ("CDG", "JFK"),
-        ("FCO", "SFO"),
-    ]
+    assert [s.route for s in picks.searches] == ["CDG to JFK", "FCO to SFO"]
     setup.engine.run_due_searches()
-    assert setup.award_source.searches[-1].origin == "CDG"
+    assert setup.award_source.searches[-1].origins == {"CDG"}
 
 
 def test_old_picks_stop_driving_searches_once_a_new_version_is_approved():
@@ -439,10 +456,10 @@ def test_each_pick_runs_once_before_any_repeats_and_then_the_brief_waits():
 
     run_every_two_minutes(setup, timedelta(hours=1))
 
-    assert [(s.origin, s.destination) for s in setup.award_source.searches] == [
-        ("NCE", "LAX"),
-        ("CDG", "JFK"),
-        ("FCO", "SFO"),
+    assert [s.route for s in setup.award_source.searches] == [
+        "NCE to LAX",
+        "CDG to JFK",
+        "FCO to SFO",
     ]
 
 
@@ -497,7 +514,137 @@ def test_the_model_is_told_to_spread_the_calls_across_the_reach_and_dates():
     assert "fewer" not in prompt
     assert "at most once every 6 hours" in prompt
     assert "calls you don't pick searches for go unused" in prompt
-    assert "every origin airport allowed with every destination airport allowed" in prompt
+    assert "cover every origin airport allowed and every destination airport allowed" in prompt
+
+
+# --- Several airports in one call, and a reply that stays short ---------------
+
+
+def test_one_pick_covers_several_airports_with_one_call_per_date_range():
+    seat_on_a_hub_route = made_up_seat("CDG", "JFK", date(2027, 7, 18))
+    setup = Setup(
+        [
+            reply(
+                group(
+                    ["NCE", "CDG"],
+                    ["LAX", "JFK"],
+                    ("2027-07-17", "2027-07-19"),
+                    ("2027-07-18", "2027-07-18"),
+                )
+            )
+        ]
+    )
+    setup.award_source.seats_back([seat_on_a_hub_route])
+    brief_id = setup.running(europe_brief())
+
+    setup.engine.pick_searches()
+    for _ in range(3):
+        setup.engine.run_due_searches()
+
+    hubs = dict(origins={"NCE", "CDG"}, destinations={"LAX", "JFK"}, cabins=PE_AND_Y)
+    assert setup.award_source.searches == [
+        AwardSearch(first_date=date(2027, 7, 17), last_date=date(2027, 7, 19), **hubs),
+        AwardSearch(first_date=date(2027, 7, 18), last_date=date(2027, 7, 18), **hubs),
+    ]
+    assert setup.engine.call_share(brief_id).used_today == 2
+    records = setup.engine.search_record(brief_id)
+    assert [r.seats_found for r in records] == [1, 1]
+
+
+def test_a_pick_with_an_airport_outside_the_reach_is_refused_whole():
+    picks = picked(
+        europe_brief(),
+        group(["NCE", "LHR"], ["LAX", "SFO"], ("2027-07-17", "2027-07-17")),
+        group(["NCE"], ["LAX", "ORD"], ("2027-07-17", "2027-07-17")),
+    )
+
+    assert picks.searches == ()
+    assert picks.rejected == (
+        "NCE/LHR to LAX/SFO: LHR is outside the Reach at the start "
+        "(NCE, CDG, FCO, MXP)",
+        "NCE to LAX/ORD: ORD is outside the Reach at the destination "
+        "(LAX, EWR, JFK, SFO)",
+    )
+
+
+EUROPEAN_HUBS = {"CDG", "FCO", "MXP", "LHR", "AMS", "FRA", "MAD", "MUC", "ZRH", "BCN"}
+US_HUBS = {
+    "JFK", "EWR", "SFO", "ORD", "DFW", "SEA", "BOS",
+    "IAD", "ATL", "DEN", "IAH", "MIA", "PHX", "LAS",
+}
+
+
+def live_sized_brief():
+    """The live Brief's size: 11 start airports (NCE and 10 in the Reach), 15
+    end airports (LAX and 14), July 17 to 19 plus a 2-day Stretch."""
+    brief = europe_brief()
+    return replace(
+        brief,
+        origin_reach=replace(brief.origin_reach, airports=frozenset(EUROPEAN_HUBS)),
+        destination_reach=replace(brief.destination_reach, airports=frozenset(US_HUBS)),
+        arrive_by_stretch_days=2,
+    )
+
+
+def test_at_the_live_briefs_size_the_prompt_asks_for_a_bounded_reply():
+    # Seen live: asked to pair every origin with every destination, the model
+    # wrote 16,000 tokens, the cap, and the cut-off JSON was refused whole.
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    setup.running(live_sized_brief())
+
+    setup.engine.pick_searches()
+
+    [prompt] = setup.model.prompts
+    assert "pair every origin" not in prompt
+    assert f"at most {MAX_PICKS} picks" in prompt
+    assert f"at most {MAX_DATE_RANGES} date ranges" in prompt
+    # The largest reply the prompt allows: every pick names every airport
+    # and the most date ranges. At about 4 characters a token, under 16,000
+    # characters is under a quarter of the 16,000-token cap.
+    every_airport = group(
+        ["NCE", *sorted(EUROPEAN_HUBS)],
+        ["LAX", *sorted(US_HUBS)],
+        *[("2027-07-17", "2027-07-21")] * MAX_DATE_RANGES,
+        programs=["aeroplan", "flyingblue", "virginatlantic"],
+    )
+    largest = json.dumps({"picks": [every_airport] * MAX_PICKS}, indent=1)
+    assert len(largest) < 16_000
+
+
+def test_a_pick_over_more_airport_pairs_than_one_call_holds_is_split():
+    every_airport = group(
+        ["NCE", *sorted(EUROPEAN_HUBS)],
+        ["LAX", *sorted(US_HUBS)],
+        ("2027-07-17", "2027-07-21"),
+    )
+
+    picks = picked(live_sized_brief(), every_airport)
+
+    assert picks.rejected == ()
+    assert len(picks.searches) == 8  # 165 pairs, at most 25 a call
+    pairs = [
+        (o, d) for s in picks.searches for o in s.origins for d in s.destinations
+    ]
+    assert len(pairs) == len(set(pairs)) == 11 * 15
+    assert all(
+        len(s.origins) * len(s.destinations) <= MAX_ROUTES for s in picks.searches
+    )
+
+
+def test_picks_past_the_most_a_reply_may_hold_are_refused():
+    one_day = ("2027-07-17", "2027-07-17")
+    too_many_ranges = group(["NCE"], ["JFK"], *[one_day] * (MAX_DATE_RANGES + 1))
+    picks = picked(
+        live_sized_brief(),
+        too_many_ranges,
+        *[group(["NCE"], [d], one_day) for d in sorted(US_HUBS)[:MAX_PICKS]],
+    )
+
+    assert len(picks.searches) == MAX_PICKS - 1
+    assert picks.rejected == (
+        f"NCE to JFK: more than {MAX_DATE_RANGES} date ranges",
+        f"Pick {MAX_PICKS + 1} and later: more than {MAX_PICKS} picks",
+    )
 
 
 def test_picks_stored_before_they_kept_their_version_are_made_again_that_day():
@@ -515,7 +662,7 @@ def test_picks_stored_before_they_kept_their_version_are_made_again_that_day():
 
     assert len(setup.model.prompts) == 1
     [search] = setup.engine.todays_searches(brief_id).searches
-    assert search.origin == "CDG"
+    assert search.route == "CDG to JFK"
 
 
 def test_a_changed_transfer_partner_list_picks_again_that_day():

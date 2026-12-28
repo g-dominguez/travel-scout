@@ -846,9 +846,10 @@ class Engine:
             note = "Travel Scout couldn't read that just now. Please send it again."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
-        draft = apply_extraction(thread.draft, values, text, vague)
+        refused: list[str] = []
+        draft = apply_extraction(thread.draft, values, text, vague, notes=refused)
         changed = draft != thread.draft
-        notes = reach_notes(thread.draft, draft)
+        notes = reach_notes(thread.draft, draft) + refused
         thread = replace(thread, draft=draft).add(
             *(self._message(MessageKind.NOTE, note) for note in notes)
         )
@@ -1171,8 +1172,8 @@ def _route_search(brief: Brief, today: date) -> AwardSearch:
     whichever is later, to its last day, in every cabin some Booking Group
     accepts."""
     return AwardSearch(
-        origin=brief.origin,
-        destination=brief.destination,
+        origins=brief.origin,
+        destinations=brief.destination,
         first_date=max(today, brief.leave_no_earlier_than),
         last_date=_last_day(brief),
         cabins=frozenset(
@@ -1184,8 +1185,8 @@ def _route_search(brief: Brief, today: date) -> AwardSearch:
 def _one_day(brief: Brief, origin: str, destination: str, day: date) -> AwardSearch:
     """One route on one day, in every cabin some Booking Group accepts."""
     return AwardSearch(
-        origin=origin,
-        destination=destination,
+        origins=origin,
+        destinations=destination,
         first_date=day,
         last_date=day,
         cabins=frozenset(

@@ -8,6 +8,7 @@ credentials and the Region come from the usual boto3 sources (the Lambda role
 and AWS_REGION when hosted).
 """
 
+import logging
 import os
 
 from botocore.config import Config
@@ -18,9 +19,12 @@ from travel_scout.ports import ModelError
 DEFAULT_MODEL_ID = "us.anthropic.claude-sonnet-4-6"
 MODEL_ID_VARIABLE = "TRAVEL_SCOUT_MODEL_ID"
 
+logger = logging.getLogger(__name__)
+
 MAX_TOKENS = 16_000
 """Always set: left unset, Bedrock reserves the model's maximum against the
-quota. Enough for a day's picks with room for the model's reasoning."""
+quota. A reply that reaches it is cut off and raises ModelError. The search
+picks reply is kept short (search_picks.MAX_PICKS) so it stays well under."""
 
 
 class BedrockModel:
@@ -49,6 +53,14 @@ class BedrockModel:
             raise ModelError(f"Bedrock refused the call ({code}).") from e
         except BotoCoreError as e:
             raise ModelError(f"Couldn't call Bedrock ({type(e).__name__}).") from e
+        if response.get("stopReason") == "max_tokens":
+            # A cut-off reply would only fail to parse later, under a
+            # misleading reason. No content in the log: it may quote the Planner.
+            tokens = response.get("usage", {}).get("outputTokens", "?")
+            logger.warning(
+                "Model reply cut off at the token cap (%s output tokens)", tokens
+            )
+            raise ModelError("The model's reply was cut off at the token cap.")
         # Reasoning blocks, when the model thinks first, aren't part of the reply.
         blocks = response.get("output", {}).get("message", {}).get("content", [])
         texts = [block["text"] for block in blocks if "text" in block]
