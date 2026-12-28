@@ -1,11 +1,12 @@
 """Eval of the daily search picks on the Europe Brief, over several days of
 recorded model replies (made up; see tests/fixtures/search_picks/README.md).
 
-Each day the Engine asks the model, checks its picks, and the runner spends
-the day's calls on them. The eval checks every day's accepted picks cover the
-monitor's two searches (NCE to LAX and LHR to LAX in premium economy on July
-17) plus other airports and dates within the Reach, and that the day stays
-within the Brief's share of calls. It then compares the days: together they
+Each day the Engine asks the model, checks its picks, and the runner runs
+them every 2 minutes from 06:00 to midnight UTC. The eval checks every day's
+accepted picks cover the monitor's two searches (NCE to LAX and LHR to LAX in
+premium economy on July 17) plus other airports and dates within the Reach,
+and that the day stays within the Brief's share of calls, repeating each
+pick only once the repeat interval (6 hours) has passed. It then compares the days: together they
 should reach further than any one day.
 
 To judge a new model or prompt, record its replies into the fixtures folder
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from travel_scout.brief import Cabin, CardProgram, Reach
-from travel_scout.engine import DAILY_CALLS, Engine
+from travel_scout.engine import DAILY_CALLS, REPEAT_INTERVAL, Engine
 from travel_scout.fakes import (
     FakeAwardSource,
     FakeClock,
@@ -96,12 +97,18 @@ def run_days() -> list[tuple[SearchPicks, list[AwardSearch]]]:
     days = []
     for _ in replies:
         engine.pick_searches()
+        picks = engine.todays_searches(brief_id)
         before = len(award_source.searches)
-        for _ in range(DAILY_CALLS + 50):  # more runs than the day allows
+        for _ in range(RUNS_A_DAY):
             engine.run_due_searches()
-        days.append((engine.todays_searches(brief_id), award_source.searches[before:]))
-        clock.advance(timedelta(days=1))
+            clock.advance(RUN_EVERY)
+        days.append((picks, award_source.searches[before:]))
+        clock.advance(timedelta(hours=6))  # 06:00 the next day
     return days
+
+
+RUN_EVERY = timedelta(minutes=2)
+RUNS_A_DAY = timedelta(hours=18) // RUN_EVERY  # 06:00 to midnight
 
 
 DAYS = run_days()
@@ -154,9 +161,15 @@ def test_each_day_tries_other_airports_and_dates_within_the_reach(day):
 def test_each_day_stays_within_the_briefs_share_of_calls(day):
     picks, calls = DAYS[day]
 
+    # Until the repeat interval was added, the runner repeated these few
+    # picks until the whole share of 600 was spent. Now an identical search
+    # waits 6 hours, so from 06:00 each pick runs at 06:00, 12:00 and 18:00
+    # and the rest of the share goes unused.
     assert len(picks.searches) <= DAILY_CALLS
-    assert len(calls) == DAILY_CALLS  # the one running Brief's whole share
+    assert len(calls) <= DAILY_CALLS
     assert set(calls) == set(picks.searches)  # only the accepted picks ran
+    windows = timedelta(hours=18) // REPEAT_INTERVAL
+    assert all(calls.count(search) == windows for search in picks.searches)
 
 
 def test_the_days_together_reach_every_airport_in_the_reach():

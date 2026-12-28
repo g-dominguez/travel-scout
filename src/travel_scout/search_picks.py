@@ -28,8 +28,11 @@ def prompt_for(
     calls_left: int,
     programs: frozenset[str],
     records: list[SearchRecord],
+    repeat_every: timedelta = timedelta(hours=6),
 ) -> str:
-    """What the model is asked: the day's award searches for one Brief."""
+    """What the model is asked: the day's award searches for one Brief.
+    `repeat_every` is the Engine's repeat interval: the least time between
+    two runs of the same search."""
     last_day = brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
     cabins = sorted(
         {c.value for g in brief.booking_groups for c in g.acceptable_cabins}
@@ -55,9 +58,10 @@ def prompt_for(
         f"Departure dates allowed: {brief.leave_no_earlier_than} to {last_day}",
         "Loyalty Programs the travelers' cards transfer to: "
         f"{', '.join(sorted(programs)) or 'none'}",
-        f"Calls left today for this trip: {calls_left} calls. Pick at most that "
-        "many distinct searches; the runner repeats them in turn through the "
-        "day, so fewer, well-chosen searches are refreshed more often.",
+        f"Calls left today for this trip: {calls_left} calls. The runner runs "
+        f"each search you pick at most once every {_hours(repeat_every)} and "
+        "never fills the budget with extra repeats, so calls you don't pick "
+        "searches for go unused. Pick up to that many distinct searches.",
     ]
     if brief.preferences:
         lines.append(f"Preferences (order only): {'; '.join(brief.preferences)}")
@@ -65,9 +69,10 @@ def prompt_for(
     lines += _record_lines(records) or ["(none yet)"]
     lines += [
         "",
-        "Pick searches that together cover the starting point to the "
-        "destination, other origin and destination airports allowed above, "
-        "and the allowed dates, singly and in short ranges. Favor searches "
+        "Spread the calls: pair every origin airport allowed with every "
+        "destination airport allowed, and cover the allowed dates both as "
+        "the whole range and as single days or short ranges, up to the calls "
+        "left. Start with the starting point to the destination. Favor searches "
         "that found seats or haven't run lately; a failed call says nothing "
         "about availability. Restrict a search to programs only when that "
         "helps; an empty list means every program.",
@@ -79,6 +84,15 @@ def prompt_for(
         '"programs": []}]}',
     ]
     return "\n".join(lines)
+
+
+def _hours(interval: timedelta) -> str:
+    """E.g. "6 hours", "1 hour" or "90 minutes"."""
+    minutes = int(interval.total_seconds() // 60)
+    if minutes % 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours = minutes // 60
+    return f"{hours} hour{'s' if hours != 1 else ''}"
 
 
 def _record_lines(records: list[SearchRecord]) -> list[str]:
@@ -125,7 +139,13 @@ def check_picks(
     )
     picks = _picks_in(reply)
     if picks is None:
-        return SearchPicks(day=day, searches=(), rejected=(UNREADABLE,))
+        return SearchPicks(
+            day=day,
+            searches=(),
+            rejected=(UNREADABLE,),
+            brief=brief,
+            programs=programs,
+        )
     searches: list[AwardSearch] = []
     rejected: list[str] = []
     for number, p in enumerate(picks, start=1):
@@ -150,7 +170,13 @@ def check_picks(
             rejected.append(f"{search.origin} to {search.destination}: {reason}")
         else:
             searches.append(search)
-    return SearchPicks(day=day, searches=tuple(searches), rejected=tuple(rejected))
+    return SearchPicks(
+        day=day,
+        searches=tuple(searches),
+        rejected=tuple(rejected),
+        brief=brief,
+        programs=programs,
+    )
 
 
 UNREADABLE = "The model's reply wasn't the JSON asked for."

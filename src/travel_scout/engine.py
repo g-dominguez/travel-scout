@@ -102,6 +102,13 @@ SEARCH_RECORD_SHOWN = timedelta(days=14)
 """How far back the search record is read for search picks and the admin
 tool. Storage keeps records longer than this (30 days in DynamoDB)."""
 
+REPEAT_INTERVAL = timedelta(hours=6)
+"""The least time before the runner repeats an identical search for a Brief.
+seats.aero's cached availability changes slowly, so once every search a Brief
+has was made within this time, the Brief makes no call that run and the rest
+of its share goes unused. Only calls that got an answer (seats or no seats)
+count: a failed call is tried again on the next run."""
+
 RECHECK_REUSE = timedelta(minutes=10)
 """A Proposal opened again this soon after a recheck spends no new call."""
 
@@ -148,10 +155,13 @@ class Engine:
         planner_email: str,
         app_url: str,
         spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
+        repeat_interval: timedelta = REPEAT_INTERVAL,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
         chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
-        `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`)."""
+        `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`).
+        `repeat_interval` is the least time between identical searches (see
+        `REPEAT_INTERVAL`)."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -162,6 +172,7 @@ class Engine:
         self._planner_email = planner_email
         self._app_url = app_url.rstrip("/")
         self._spend_cap_usd = spend_cap_usd
+        self._repeat_interval = repeat_interval
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -218,7 +229,9 @@ class Engine:
             share = self.call_share(brief_id)
             if share.used_today >= share.calls_a_day:
                 continue
-            search = self._next_search(brief_id, brief, share.used_today)
+            search = self._next_search(brief_id, brief)
+            if search is None:
+                continue  # every search ran lately; nothing is repeated early
             at = self._clock.now()
             try:
                 seats = self._award_source.search(search)
@@ -266,8 +279,10 @@ class Engine:
                 self._storage.drop_found_seats(brief_id, old)
 
     def pick_searches(self) -> None:
-        """Once a day per running Brief: ask the model for the day's searches
-        and keep the picks code accepts. Skipped at the spend cap; without
+        """Once a day per running Brief, and again that day whenever a new
+        version is approved (or its cards reach different programs): ask the
+        model for the day's searches within the calls left today, and keep
+        the picks code accepts. Skipped at the spend cap; without current
         picks the runner searches each Brief's own route."""
         if self.spend_cap_reached():
             return
@@ -284,6 +299,7 @@ class Engine:
                 calls_left=calls_left,
                 programs=programs,
                 records=self.search_record(brief_id),
+                repeat_every=self._repeat_interval,
             )
             try:
                 reply = self._model.respond(prompt)
@@ -334,30 +350,52 @@ class Engine:
         return partners.programs_for(cards)
 
     def todays_searches(self, brief_id: str) -> SearchPicks | None:
-        """The searches picked for the Brief today, or None if none were."""
+        """The searches picked today for the Brief's running version, or None
+        if none were. Picks made for an earlier version, or before its cards
+        reached the programs they reach now, don't count."""
         picks = self._storage.search_picks(brief_id)
-        if picks is None or picks.day != self._today():
+        brief = self.running_brief(brief_id)
+        if (
+            picks is None
+            or brief is None
+            or picks.day != self._today()
+            or picks.brief != brief
+            or picks.programs != self._reachable_programs(brief)
+        ):
             return None
         return picks
 
-    def _next_search(self, brief_id: str, brief: Brief, used_today: int) -> AwardSearch:
-        """The next of today's picked searches, in turn. Without picks for
-        today, the Brief's own route from today (UTC) or "leave no earlier
-        than", whichever is later, to its last day."""
+    def _next_search(self, brief_id: str, brief: Brief) -> AwardSearch | None:
+        """The next search due for the Brief, or None if none is.
+
+        The searches are today's picks or, without picks for today, the
+        Brief's own route from today (UTC) or "leave no earlier than",
+        whichever is later, to its last day. A search is due unless it got an
+        answer (seats or no seats) within the repeat interval; a failed call
+        leaves it due. Of those due, the one tried longest ago goes first,
+        never-tried first and in pick order among equals, so a search that
+        keeps failing doesn't hold up the rest."""
+        today = self._today()
         picks = self.todays_searches(brief_id)
         if picks is not None and picks.searches:
-            return picks.searches[used_today % len(picks.searches)]
-        return AwardSearch(
-            origin=brief.origin,
-            destination=brief.destination,
-            first_date=max(self._today(), brief.leave_no_earlier_than),
-            last_date=_last_day(brief),
-            cabins=frozenset(
-                cabin
-                for group in brief.booking_groups
-                for cabin in group.acceptable_cabins
-            ),
+            candidates = picks.searches
+        else:
+            candidates = (_route_search(brief, today),)
+        now = self._clock.now()
+        answered: set[AwardSearch] = set()
+        last_tried: dict[AwardSearch, int] = {}
+        midnight = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
+        records = self.search_record(
+            brief_id, within=max(self._repeat_interval, now - midnight)
         )
+        for position, record in enumerate(records):  # oldest first
+            last_tried[record.search] = position
+            if record.outcome != Outcome.FAILED and now - record.at < self._repeat_interval:
+                answered.add(record.search)
+        due = [search for search in candidates if search not in answered]
+        if not due:
+            return None
+        return min(due, key=lambda search: last_tried.get(search, -1))
 
     def keep_transfer_partners(self, partners: TransferPartnerList) -> None:
         """The Planner's Transfer Partner list, replacing any kept before."""
@@ -1126,6 +1164,21 @@ class _FailureNoting:
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _route_search(brief: Brief, today: date) -> AwardSearch:
+    """The Brief's own route, from today or "leave no earlier than",
+    whichever is later, to its last day, in every cabin some Booking Group
+    accepts."""
+    return AwardSearch(
+        origin=brief.origin,
+        destination=brief.destination,
+        first_date=max(today, brief.leave_no_earlier_than),
+        last_date=_last_day(brief),
+        cabins=frozenset(
+            cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
+        ),
+    )
 
 
 def _one_day(brief: Brief, origin: str, destination: str, day: date) -> AwardSearch:

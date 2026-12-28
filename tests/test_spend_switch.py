@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from travel_scout.brief import CardProgram
-from travel_scout.engine import Engine
+from travel_scout.engine import REPEAT_INTERVAL, Engine
 from travel_scout.fakes import (
     InMemoryFirecrawlCredits,
     FakeAwardSource,
@@ -84,12 +84,13 @@ class Setup:
         self.model = FakeModel([PICKS_REPLY, *replies])
         self.award_source = FakeAwardSource(seats())
         self.prices = FakePositioningPrices()
+        self.clock = FakeClock(NOON)
         self.engine = Engine(
             award_source=self.award_source,
             positioning_prices=self.prices,
             model=self.model,
             mailer=FakeMailer(),
-            clock=FakeClock(NOON),
+            clock=self.clock,
             storage=InMemoryStorage(),
             spend_meter=self.meter,
             planner_email="planner@example.com",
@@ -113,6 +114,7 @@ def at_the_cap_after_seats_were_found(spent="25.00", replies=()) -> Setup:
     setup = Setup(spent="0", replies=replies)
     setup.seats_found_earlier()
     setup.meter.spent_usd = Decimal(spent)
+    setup.clock.advance(REPEAT_INTERVAL)  # 18:00: the search is due again
     return setup
 
 

@@ -18,7 +18,7 @@ from travel_scout.fakes import (
     FakeSpendMeter,
     InMemoryStorage,
 )
-from travel_scout.ports import AwardSearch
+from travel_scout.ports import AwardSearch, SearchPicks
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import europe_brief, solo_brief
@@ -42,20 +42,22 @@ def reply(*picks: dict) -> str:
 
 
 class Setup:
-    def __init__(self, replies=(), now: datetime = NOON) -> None:
+    def __init__(self, replies=(), now: datetime = NOON, **settings) -> None:
         self.clock = FakeClock(now)
         self.model = FakeModel(list(replies))
         self.award_source = FakeAwardSource()
+        self.storage = InMemoryStorage()
         self.engine = Engine(
             award_source=self.award_source,
             positioning_prices=FakePositioningPrices(),
             model=self.model,
             mailer=FakeMailer(),
             clock=self.clock,
-            storage=InMemoryStorage(),
+            storage=self.storage,
             spend_meter=FakeSpendMeter(),
             planner_email="planner@example.com",
             app_url="https://travel-scout.example",
+            **settings,
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList(
@@ -73,6 +75,14 @@ class Setup:
         self.engine.approve(brief_id, version=1)
         return brief_id
 
+    def approve_new_version(self, brief_id: str, changed) -> int:
+        """The Planner approves a changed Brief as its next version."""
+        history = self.storage.brief(brief_id)
+        version = history.revise(changed)
+        self.storage.save_brief(brief_id, history)
+        self.engine.approve(brief_id, version)
+        return version
+
 
 def test_the_runner_runs_the_searches_the_model_picked():
     setup = Setup(
@@ -86,7 +96,7 @@ def test_the_runner_runs_the_searches_the_model_picked():
     setup.running(europe_brief())
 
     setup.engine.pick_searches()
-    for _ in range(3):
+    for _ in range(3):  # the third run finds both picks made just now
         setup.engine.run_due_searches()
 
     nce_lax = AwardSearch("NCE", "LAX", date(2027, 7, 17), date(2027, 7, 17), PE_AND_Y)
@@ -98,7 +108,7 @@ def test_the_runner_runs_the_searches_the_model_picked():
         PE_AND_Y,
         programs=frozenset({"aeroplan"}),
     )
-    assert setup.award_source.searches == [nce_lax, cdg_jfk, nce_lax]
+    assert setup.award_source.searches == [nce_lax, cdg_jfk]
 
 
 def test_the_model_is_asked_once_a_day_for_each_running_brief():
@@ -220,7 +230,8 @@ def test_picks_past_the_briefs_share_of_todays_calls_are_rejected():
                 pick("BOS", "HND", "2027-03-02", "2027-03-03"),
                 pick("BOS", "HND", "2027-03-03", "2027-03-04"),
             )
-        ]
+        ],
+        repeat_interval=timedelta(0),  # so the route search can spend 597
     )
     solo_id = setup.running(solo_brief())
     for _ in range(597):
@@ -336,3 +347,195 @@ def test_the_model_is_told_the_reach_dates_programs_calls_and_search_record():
         "NCE to LAX, 2027-07-17 to 2027-07-19, any program: failed",
     ]:
         assert expected in prompt
+
+
+def test_approving_a_new_version_picks_again_that_day_for_the_new_version():
+    # Version 1 has no Reach; version 2 adds airports at both ends. Picks
+    # belong to the approved version, so version 1's don't carry over.
+    no_reach = replace(europe_brief(), origin_reach=None, destination_reach=None)
+    setup = Setup(
+        [
+            reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17")),
+            reply(
+                pick("CDG", "JFK", "2027-07-17", "2027-07-17"),
+                pick("FCO", "SFO", "2027-07-18", "2027-07-18"),
+            ),
+        ]
+    )
+    brief_id = setup.running(no_reach)
+    setup.engine.pick_searches()
+    setup.engine.run_due_searches()
+
+    setup.clock.advance(timedelta(hours=1))  # the same UTC day
+    setup.approve_new_version(brief_id, europe_brief())
+    setup.engine.pick_searches()
+
+    assert len(setup.model.prompts) == 2
+    assert "NCE, CDG, FCO, MXP" in setup.model.prompts[1]  # version 2's Reach
+    assert "599 calls" in setup.model.prompts[1]  # what is left today
+    picks = setup.engine.todays_searches(brief_id)
+    assert [(s.origin, s.destination) for s in picks.searches] == [
+        ("CDG", "JFK"),
+        ("FCO", "SFO"),
+    ]
+    setup.engine.run_due_searches()
+    assert setup.award_source.searches[-1].origin == "CDG"
+
+
+def test_old_picks_stop_driving_searches_once_a_new_version_is_approved():
+    # If the new picks can't be made (here the model fails), the runner
+    # searches the new version's own route rather than the old picks.
+    setup = Setup([reply(pick("BOS", "HND", "2027-03-03", "2027-03-03"))])
+    brief_id = setup.running(solo_brief())
+    setup.engine.pick_searches()
+
+    setup.approve_new_version(
+        brief_id, replace(solo_brief(), arrive_by=date(2027, 3, 5))
+    )
+    setup.model.failing = True
+    setup.engine.pick_searches()
+    setup.engine.run_due_searches()
+
+    assert setup.engine.todays_searches(brief_id) is None
+    assert setup.award_source.searches == [
+        replace(SOLO_ROUTE, last_date=date(2027, 3, 5))
+    ]
+
+
+def run_every_two_minutes(setup: Setup, until: timedelta) -> None:
+    """The scheduled runner, every 2 minutes for `until`."""
+    for _ in range(until // timedelta(minutes=2)):
+        setup.engine.run_due_searches()
+        setup.clock.advance(timedelta(minutes=2))
+
+
+def test_one_pick_is_not_repeated_until_six_hours_have_passed():
+    # Seen live: one pick ran every 2 minutes. An identical search waits
+    # the repeat interval (6 hours by default); leftover calls go unused.
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    brief_id = setup.running(europe_brief())
+    setup.engine.pick_searches()
+
+    run_every_two_minutes(setup, timedelta(hours=6))
+    assert len(setup.award_source.searches) == 1
+    assert setup.engine.call_share(brief_id).used_today == 1
+
+    run_every_two_minutes(setup, timedelta(minutes=2))  # 18:00, 6 hours on
+    assert len(setup.award_source.searches) == 2
+
+
+def test_each_pick_runs_once_before_any_repeats_and_then_the_brief_waits():
+    setup = Setup(
+        [
+            reply(
+                pick("NCE", "LAX", "2027-07-17", "2027-07-17"),
+                pick("CDG", "JFK", "2027-07-17", "2027-07-17"),
+                pick("FCO", "SFO", "2027-07-18", "2027-07-18"),
+            )
+        ]
+    )
+    setup.running(europe_brief())
+    setup.engine.pick_searches()
+
+    run_every_two_minutes(setup, timedelta(hours=1))
+
+    assert [(s.origin, s.destination) for s in setup.award_source.searches] == [
+        ("NCE", "LAX"),
+        ("CDG", "JFK"),
+        ("FCO", "SFO"),
+    ]
+
+
+def test_a_failed_pick_is_tried_again_on_the_next_run():
+    # A failed call says nothing about availability, so it doesn't wait
+    # the repeat interval the way "no seats" does.
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    setup.award_source.failing_routes.add(("NCE", "LAX"))
+    setup.running(europe_brief())
+    setup.engine.pick_searches()
+
+    run_every_two_minutes(setup, timedelta(minutes=2))
+    setup.award_source.failing_routes.clear()
+    run_every_two_minutes(setup, timedelta(minutes=10))
+
+    nce_lax = AwardSearch("NCE", "LAX", date(2027, 7, 17), date(2027, 7, 17), PE_AND_Y)
+    assert setup.award_source.searches == [nce_lax, nce_lax]
+
+
+def test_the_repeat_interval_is_a_setting():
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    setup.engine = Engine(
+        award_source=setup.award_source,
+        positioning_prices=FakePositioningPrices(),
+        model=setup.model,
+        mailer=FakeMailer(),
+        clock=setup.clock,
+        storage=setup.storage,
+        spend_meter=FakeSpendMeter(),
+        planner_email="planner@example.com",
+        app_url="https://travel-scout.example",
+        repeat_interval=timedelta(hours=1),
+    )
+    setup.running(europe_brief())
+    setup.engine.pick_searches()
+
+    run_every_two_minutes(setup, timedelta(hours=1, minutes=2))
+
+    assert len(setup.award_source.searches) == 2
+
+
+def test_the_model_is_told_to_spread_the_calls_across_the_reach_and_dates():
+    # Seen live: one pick for a 600-call share, after the prompt said fewer
+    # searches are refreshed more often. Repeats now wait 6 hours, so calls
+    # not picked go unused.
+    setup = Setup([reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17"))])
+    setup.running(europe_brief())
+
+    setup.engine.pick_searches()
+
+    [prompt] = setup.model.prompts
+    assert "fewer" not in prompt
+    assert "at most once every 6 hours" in prompt
+    assert "calls you don't pick searches for go unused" in prompt
+    assert "every origin airport allowed with every destination airport allowed" in prompt
+
+
+def test_picks_stored_before_they_kept_their_version_are_made_again_that_day():
+    # Picks already stored live say only their day, so nothing shows which
+    # version they were for: the next run picks again within today's calls.
+    setup = Setup([reply(pick("CDG", "JFK", "2027-07-17", "2027-07-17"))])
+    brief_id = setup.running(europe_brief())
+    setup.storage.save_search_picks(
+        brief_id,
+        SearchPicks(NOON.date(), (AwardSearch("NCE", "LAX", date(2027, 7, 17), date(2027, 7, 17), PE_AND_Y),)),
+    )
+    assert setup.engine.todays_searches(brief_id) is None
+
+    setup.engine.pick_searches()
+
+    assert len(setup.model.prompts) == 1
+    [search] = setup.engine.todays_searches(brief_id).searches
+    assert search.origin == "CDG"
+
+
+def test_a_changed_transfer_partner_list_picks_again_that_day():
+    setup = Setup(
+        [
+            reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17")),
+            reply(pick("NCE", "LAX", "2027-07-17", "2027-07-17", ["united"])),
+        ]
+    )
+    brief_id = setup.running(europe_brief())
+    setup.engine.pick_searches()
+
+    setup.engine.keep_transfer_partners(
+        TransferPartnerList(
+            partners=(TransferPartner(CardProgram.CHASE, "united"),),
+            last_checked=NOON.date(),
+        )
+    )
+    setup.engine.pick_searches()
+
+    assert len(setup.model.prompts) == 2
+    [search] = setup.engine.todays_searches(brief_id).searches
+    assert search.programs == frozenset({"united"})
