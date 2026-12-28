@@ -34,15 +34,22 @@ function ProposalItem(props: {
   onCallsUsed: (used: number) => void;
 }) {
   const [opened, setOpened] = useState<OpenedProposal>();
+  const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
   const open = async () => {
+    if (opened) {
+      // Already rechecked once on this page: show it again without another call.
+      setShown(true);
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
       const result = await api.openProposal(props.threadId, props.proposal.proposal_id);
       setOpened(result);
+      setShown(true);
       props.onCallsUsed(result.calls_used_today);
     } catch (e) {
       setError((e as Error).message);
@@ -66,13 +73,20 @@ function ProposalItem(props: {
         </p>
       )}
       <p className="price">{p.price}</p>
-      {!opened && (
+      {!shown && (
         <button className="open" onClick={open} disabled={busy}>
           {busy ? "Rechecking seats..." : "Open"}
         </button>
       )}
       {error && <p className="error">{error}</p>}
-      {opened && <ProposalDetails opened={opened} />}
+      {opened && shown && (
+        <>
+          <ProposalDetails opened={opened} />
+          <button className="close" onClick={() => setShown(false)}>
+            Close
+          </button>
+        </>
+      )}
     </li>
   );
 }

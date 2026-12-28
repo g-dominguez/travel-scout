@@ -77,6 +77,7 @@ textarea { width: 100%; font: inherit; font-size: 16px; padding: 0.6rem; border:
 .label { font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 1rem; background: #fff1c2; }
 .open { margin-top: 0.5rem; padding: 0.5rem 1rem; border: 0; border-radius: 0.5rem; background: var(--accent); color: #fff; }
 .open:disabled { opacity: 0.5; cursor: default; }
+.close { margin-top: 0.5rem; margin-left: 0.5rem; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 0.5rem; background: transparent; color: var(--accent); }
 .recheck { font-size: 0.85rem; color: #2b7a3d; }
 .recheck.stale { color: #8a5a00; }
 .warning { font-size: 0.85rem; font-weight: 600; color: #a4161a; }
