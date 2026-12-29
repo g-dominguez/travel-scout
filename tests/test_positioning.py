@@ -73,7 +73,9 @@ def picks(*proposals) -> str:
 
 
 class World:
-    def __init__(self, seats, prices=None, replies=(), award_source=None, brief=None):
+    def __init__(
+        self, seats, prices=None, replies=(), award_source=None, brief=None, **engine
+    ):
         self.award_source = award_source or FakeAwardSource(seats)
         self.prices = prices or FakePositioningPrices()
         self.model = FakeModel(list(replies))
@@ -92,6 +94,7 @@ class World:
             # Rounds here stand for later runs; when an identical search
             # may repeat is tested in test_search_runner and test_search_picks.
             repeat_interval=timedelta(0),
+            **engine,
         )
         self.engine.keep_transfer_partners(PARTNERS)
         self.brief_id = self.engine.draft(brief or europe_brief())
@@ -605,3 +608,102 @@ def test_the_copy_for_the_group_lists_the_positioning_in_travel_order():
         f"  1 extra night near FCO from Sat 17 Jul 2027: $610 (source: {BOOKING})\n"
         f"  JFK to LAX flight on Sun 18 Jul 2027, separate tickets: $1,200 (source: {GOOGLE})"
     )
+
+
+# --- Reusing connecting-leg award lookups ------------------------------------
+
+
+def leg_calls(world, origin="JFK", destination="LAX") -> int:
+    """Calls the award source got for one connecting leg."""
+    return len([s for s in world.award_source.searches if s.covers(origin, destination)])
+
+
+def both_end_by_flight(on="2027-07-18") -> str:
+    end = {"by": "flight", "on": on}
+    return picks({"proposal": 1, "end": end}, {"proposal": 2, "end": end})
+
+
+def two_flights_to_new_york() -> list[AwardSeat]:
+    """Two made-up award flights landing at JFK on the same day, so both
+    Proposals need the same leg on to LAX."""
+    return award() + award(
+        flight_numbers="XX200",
+        departs_at="2027-07-18T09:00:00",
+        arrives_at="2027-07-18T13:00:00",
+    )
+
+
+def leg_on_to_lax() -> FakeAwardSource:
+    """A made-up award seat from JFK on to LAX on July 18, after both
+    flights to New York land."""
+    return FakeAwardSource(award(
+        origin="JFK", destination="LAX", flight_numbers="XX9",
+        departs_at="2027-07-18T19:00:00", arrives_at="2027-07-18T22:00:00",
+        points_per_seat=12_500, taxes_per_seat=usd("6"),
+    ))
+
+
+def test_two_proposals_needing_the_same_leg_on_the_same_day_make_one_call():
+    world = World(
+        two_flights_to_new_york(), replies=[both_end_by_flight()],
+        award_source=leg_on_to_lax(),
+    )
+
+    proposals = world.run()
+
+    assert len(proposals) == 2
+    assert leg_calls(world) == 1
+
+
+def test_a_leg_lookup_is_reused_by_later_builds_for_6_hours():
+    world = World(award(), replies=[end_by_flight()] * 3, award_source=leg_on_to_lax())
+    world.run()
+
+    world.clock.advance(timedelta(hours=5, minutes=59))
+    rebuild_with_new_seats(world, award(points_per_seat=54_000))
+    assert leg_calls(world) == 1
+
+    world.clock.advance(timedelta(minutes=1))
+    rebuild_with_new_seats(world, award(points_per_seat=53_000))
+    assert leg_calls(world) == 2
+
+
+def test_a_failed_leg_lookup_is_not_saved_so_the_next_build_calls_again():
+    source = leg_on_to_lax()
+    source.failing_routes.add(("JFK", "LAX"))
+    world = World(award(), replies=[end_by_flight()] * 2, award_source=source)
+    world.run()
+    failed = leg_calls(world)
+
+    source.failing_routes.clear()
+    [proposal] = world.run()
+
+    assert leg_calls(world) == failed + 1
+    assert "award" in proposal.positioning[0].labels
+
+
+def test_past_the_daily_cap_on_leg_lookups_a_leg_is_priced_in_cash_without_a_call():
+    to_newark = award(destination="EWR", flight_numbers="XX300")
+    cash = lambda origin: [fare("800", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]
+    prices = FakePositioningPrices(fares={
+        (origin, "LAX", JULY_18): cash(origin) for origin in ("JFK", "EWR")
+    })
+    world = World(
+        award() + to_newark, prices, replies=[both_end_by_flight()],
+        leg_calls_a_day=1,
+    )
+
+    proposals = world.run()
+
+    assert leg_calls(world) + leg_calls(world, "EWR", "LAX") == 1
+    assert [p.positioning[0].cost for p in proposals] == [usd("800")] * 2
+
+
+def test_the_leg_lookup_cap_leaves_the_long_haul_searches_their_calls():
+    world = World(award(), replies=[end_by_flight()], leg_calls_a_day=1)
+    world.run()  # spends the one leg lookup
+
+    world.engine.run_due_searches()
+
+    long_haul = [s for s in world.award_source.searches if not s.covers("JFK", "LAX")]
+    assert long_haul

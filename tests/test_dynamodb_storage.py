@@ -547,6 +547,17 @@ def test_saved_positioning_prices_come_back_with_when_they_were_saved(client):
     assert storage(client).positioning_price(train_key) == (train, noon)
 
 
+
+def test_a_saved_connecting_leg_award_lookup_comes_back_as_seats(client):
+    noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
+    key = ("award_flights", "JFK", "LAX", "2027-07-18", "economy")
+    seats = [made_up_seat(origin="JFK", destination="LAX")]
+
+    storage(client).save_positioning_price(key, seats, noon)
+
+    assert storage(client).positioning_price(key) == (seats, noon)
+
+
 def test_the_adapter_has_every_storage_port_method():
     port = {name for name in vars(Storage) if not name.startswith("_")}
 

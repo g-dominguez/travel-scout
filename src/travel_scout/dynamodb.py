@@ -209,7 +209,10 @@ class DynamoDbStorage:
     # --- Saved Positioning prices ----------------------------------------------
 
     def save_positioning_price(
-        self, key: tuple, value: list[Fare] | Price | None, saved_at: datetime
+        self,
+        key: tuple,
+        value: list[Fare] | list[AwardSeat] | Price | None,
+        saved_at: datetime,
     ) -> None:
         expires = saved_at + POSITIONING_PRICES_KEPT
         self._put(
@@ -221,13 +224,15 @@ class DynamoDbStorage:
 
     def positioning_price(
         self, key: tuple
-    ) -> tuple[list[Fare] | Price | None, datetime] | None:
+    ) -> tuple[list[Fare] | list[AwardSeat] | Price | None, datetime] | None:
         item = self._get_item(_POSITIONING_PRICES, _key_text(key))
         if item is None:
             return None
         value, saved_at = _unpack_json(item)
-        # Flight lookups find a list of fares; the others one price or none.
-        kind = list[Fare] if key[0] == "flight_fares" else Price | None
+        # Flight lookups find a list of fares, connecting-leg award lookups a
+        # list of seats; the others one price or none.
+        kinds = {"flight_fares": list[Fare], "award_flights": list[AwardSeat]}
+        kind = kinds.get(key[0], Price | None)
         return decode(kind, value), decode(datetime, saved_at)
 
     # --- The search record -----------------------------------------------------
