@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from enum import Enum
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.proposal_days import group_by_day
@@ -567,20 +568,22 @@ class Engine:
         if not needing:
             return {}, True
         proposals = [p for _, p in needing]
-        complete = True
+        model_failed = False
         try:
             picks = choose_positioning(self._model, brief, proposals)
         except ModelError as e:
             logger.warning("Positioning picks for Brief %s: %s", brief_id, e)
             picks = [default_picks(brief, p) for p in proposals]
-            complete = False
-        prices = _FailureNoting(self._positioning_prices)
-        award_searches_made = []
+            model_failed = True
+        prices = _FailureNoting(self._positioning_prices, brief_id)
+        legs_short: list[_LegShortfall] = []
 
         def award_flights(origin: str, destination: str, day: date) -> list[AwardSeat]:
             seats = self._award_flights(brief_id, brief, origin, destination, day)
-            award_searches_made.append(seats is not None)
-            return seats or []
+            if isinstance(seats, _LegShortfall):
+                legs_short.append(seats)
+                return []
+            return seats
 
         pricer = PositioningPricer(
             brief,
@@ -592,16 +595,24 @@ class Engine:
             i: pricer.parts(proposal, pick)
             for (i, proposal), pick in zip(needing, picks)
         }
-        complete = complete and not prices.failed and all(award_searches_made)
-        return parts, complete
+        reasons = _shortfall_reasons(model_failed, prices.failed, legs_short)
+        if reasons:
+            logger.warning(
+                "Positioning for Brief %s is incomplete, so the next build tries "
+                "again: %s",
+                brief_id,
+                "; ".join(reasons),
+            )
+        return parts, not reasons
 
     def _award_flights(
         self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
-    ) -> list[AwardSeat] | None:
+    ) -> "list[AwardSeat] | _LegShortfall":
         """Award seats for a Positioning flight. A lookup saved in the last
         6 hours is reused; otherwise one call is made if the Brief's share of
         today's calls allows, recorded like any other search, and its answer
-        saved. None if it was skipped for the budget or the call failed."""
+        saved. A shortfall if it was skipped for the budget or the call
+        failed; a failed call is logged."""
         search = _one_day(brief, origin, destination, day)
         key = ("award_flights", origin, destination, day.isoformat(),
                *sorted(cabin.value for cabin in search.cabins))
@@ -611,10 +622,15 @@ class Engine:
             return list(saved[0])
         leg_calls_today = sum(1 for r in self._calls_today() if r.for_positioning)
         if leg_calls_today >= self._leg_calls_a_day or not self._calls_left(brief_id):
-            return None
+            return _LegShortfall.SKIPPED
         seats = self._search_and_record(brief_id, search, now, for_positioning=True)
-        if seats is not None:
-            self._storage.save_positioning_price(key, seats, now)
+        if seats is None:
+            logger.warning(
+                "Positioning for Brief %s: leg lookup %s to %s %s failed",
+                brief_id, origin, destination, day.isoformat(),
+            )
+            return _LegShortfall.FAILED
+        self._storage.save_positioning_price(key, seats, now)
         return seats
 
     def _calls_left(self, brief_id: str) -> bool:
@@ -1208,28 +1224,64 @@ def _what_changed(changes: tuple[str, ...]) -> str:
     return ", ".join(parts) + "."
 
 
+class _LegShortfall(Enum):
+    """Why a connecting leg's award lookup gave no answer."""
+
+    SKIPPED = "skipped for the call budget"
+    FAILED = "failed"
+
+
+def _shortfall_reasons(
+    model_failed: bool, prices_failed: int, legs_short: list[_LegShortfall]
+) -> list[str]:
+    """What kept a build's Positioning from being complete, in words."""
+    reasons = ["model call failed"] if model_failed else []
+    if prices_failed:
+        reasons.append(f"{_count(prices_failed, 'price lookup')} failed")
+    for shortfall in _LegShortfall:
+        n = legs_short.count(shortfall)
+        if n:
+            reasons.append(f"{_count(n, 'leg lookup')} {shortfall.value}")
+    return reasons
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 class _FailureNoting:
-    """Positioning prices that note whether any lookup failed."""
+    """Positioning prices that count and log each lookup that failed, with
+    what it looked up and why. Messages never hold the API key."""
 
-    def __init__(self, prices: PositioningPrices) -> None:
+    def __init__(self, prices: PositioningPrices, brief_id: str) -> None:
         self._prices = prices
-        self.failed = False
+        self._brief_id = brief_id
+        self.failed = 0
 
-    def _call(self, look_up, *args):
+    def _call(self, what: str, look_up, *args):
         try:
             return look_up(*args)
-        except PositioningPriceError:
-            self.failed = True
+        except PositioningPriceError as e:
+            self.failed += 1
+            logger.warning(
+                "Positioning for Brief %s: price lookup %s failed (%s)",
+                self._brief_id, what, e,
+            )
             raise
 
     def flight_fares(self, origin, destination, on, travelers):
-        return self._call(self._prices.flight_fares, origin, destination, on, travelers)
+        what = f"flight_fares {origin} to {destination} {on.isoformat()}"
+        return self._call(
+            what, self._prices.flight_fares, origin, destination, on, travelers
+        )
 
     def stay(self, airport, check_in, nights, travelers):
-        return self._call(self._prices.stay, airport, check_in, nights, travelers)
+        what = f"stay {airport} {check_in.isoformat()} for {_count(nights, 'night')}"
+        return self._call(what, self._prices.stay, airport, check_in, nights, travelers)
 
     def train_estimate(self, origin, destination):
-        return self._call(self._prices.train_estimate, origin, destination)
+        what = f"train_estimate {origin} to {destination}"
+        return self._call(what, self._prices.train_estimate, origin, destination)
 
 
 def _last_day(brief: Brief) -> date:
