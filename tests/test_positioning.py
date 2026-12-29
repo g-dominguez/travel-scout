@@ -707,3 +707,86 @@ def test_the_leg_lookup_cap_leaves_the_long_haul_searches_their_calls():
 
     long_haul = [s for s in world.award_source.searches if not s.covers("JFK", "LAX")]
     assert long_haul
+
+
+# --- Why a build falls short is logged ----------------------------------------
+# A build that falls short is tried again an hour later and can come out
+# different, so each lookup that fails says what it looked up and why, and the
+# build says in one line what kept it from finishing.
+
+
+def warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_a_failed_price_lookup_is_logged_with_what_it_looked_up_and_why(caplog):
+    prices = FakePositioningPrices()
+    prices.failing = True
+    world = World(award(), prices, replies=[end_by_flight()])
+
+    world.run()
+
+    assert any(
+        "flight_fares JFK to LAX 2027-07-18" in line and "made-up outage" in line
+        and world.brief_id in line
+        for line in warnings(caplog)
+    )
+
+
+def test_a_failed_leg_lookup_is_logged_with_its_route_and_day(caplog):
+    source = leg_on_to_lax()
+    source.failing_routes.add(("JFK", "LAX"))
+    world = World(award(), replies=[end_by_flight()], award_source=source)
+
+    world.run()
+
+    assert any(
+        "leg lookup JFK to LAX 2027-07-18 failed" in line and world.brief_id in line
+        for line in warnings(caplog)
+    )
+
+
+def test_a_build_that_falls_short_says_why_in_one_line(caplog):
+    prices = FakePositioningPrices()
+    prices.failing = True
+    world = World(award(), prices, replies=[end_by_flight()])
+
+    world.run()
+
+    [summary] = [line for line in warnings(caplog) if "incomplete" in line]
+    assert world.brief_id in summary
+    assert "price lookups failed" in summary  # that day's fares and the next day's
+
+
+def test_leg_lookups_skipped_for_the_call_budget_are_counted_in_the_summary(caplog):
+    to_newark = award(destination="EWR", flight_numbers="XX300")
+    world = World(
+        award() + to_newark, replies=[both_end_by_flight()], leg_calls_a_day=1,
+        award_source=leg_on_to_lax(),
+    )
+    world.found(award() + to_newark)
+
+    world.run()
+
+    [summary] = [line for line in warnings(caplog) if "incomplete" in line]
+    assert "leg lookups skipped for the call budget" in summary
+
+
+def test_a_failed_model_call_is_named_in_the_summary(caplog):
+    world = World(award(), FakePositioningPrices())
+    world.model.failing = True
+
+    world.run()
+
+    [summary] = [line for line in warnings(caplog) if "incomplete" in line]
+    assert "model call failed" in summary
+
+
+def test_a_build_that_finishes_logs_no_warning(caplog):
+    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+    world = World(award(), prices, replies=[end_by_flight()])
+
+    world.run()
+
+    assert warnings(caplog) == []
