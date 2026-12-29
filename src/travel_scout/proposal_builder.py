@@ -4,7 +4,7 @@ labeled Proposals for a Brief. No model is involved in these rules."""
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from travel_scout.brief import BookingGroup, Brief, Cabin, PointsLimit
@@ -34,9 +34,12 @@ def build_proposals(
     transfer_partners: TransferPartnerList,
     today: date,
 ) -> BuiltProposals:
-    """Award Proposals, before any Positioning is priced."""
+    """Award Proposals, before any Positioning is priced. A flight that lands
+    after "arrive by" plus its Stretch is never proposed."""
+    last_day = brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+    in_time = [s for s in award_seats if _landing_day(s) <= last_day]
     proposals = []
-    for choices, picked in _picks(brief, award_seats, transfer_partners):
+    for choices, picked in _picks(brief, in_time, transfer_partners):
         first = picked[0]
         proposal = Proposal(
             origin=first.origin,
@@ -125,6 +128,14 @@ def _picks(
         ]
         found.append((choices, picked))
     return found
+
+
+def _landing_day(flight: AwardSeat | Proposal) -> date:
+    """The local day the flight lands. The departure day when the source gave
+    no arrival time."""
+    if flight.arrives_at:
+        return date.fromisoformat(flight.arrives_at[:10])
+    return flight.departs_on
 
 
 def needs_positioning(brief: Brief, proposal: Proposal) -> bool:
@@ -275,12 +286,12 @@ def _labels(brief: Brief, proposal: Proposal) -> tuple[str, ...]:
     choices = proposal.choices + tuple(
         c for part in proposal.positioning for c in part.choices
     )
-    last_day = None
+    last_day = _landing_day(proposal)
     for part in proposal.positioning:
         if part.kind != PartKind.STAY:
             last_day = part.on
     if any(c.points_per_seat > brief.points_limits[c.cabin].points for c in choices) or (
-        last_day is not None and last_day > brief.arrive_by
+        last_day > brief.arrive_by
     ):
         labels.append("stretched")
     if any(SEPARATE_TICKETS in part.labels for part in proposal.positioning):

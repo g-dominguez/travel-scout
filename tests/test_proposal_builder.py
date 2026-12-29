@@ -167,6 +167,29 @@ def test_a_proposal_within_every_limit_is_not_labeled_stretched():
     assert "stretched" not in proposal.labels
 
 
+def test_a_flight_landing_after_arrive_by_with_no_stretch_is_never_proposed():
+    # Arrive by July 19, no Stretch. The flight leaves the 19th, lands the 20th.
+    late = dict(departs_on=date(2027, 7, 19), departs_at="2027-07-19T17:00:00",
+                arrives_at="2027-07-20T08:30:00")
+    seats = [seat(cabin=PE, **late), seat(cabin=Y, points_per_seat=30_000, **late)]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert result.proposals == ()
+
+
+def test_a_flight_landing_inside_the_arrive_by_stretch_is_proposed_and_labeled_stretched():
+    brief = replace(europe_brief(), arrive_by_stretch_days=1)
+    late = dict(departs_on=date(2027, 7, 19), departs_at="2027-07-19T17:00:00",
+                arrives_at="2027-07-20T08:30:00")
+    seats = [seat(cabin=PE, **late), seat(cabin=Y, points_per_seat=30_000, **late)]
+
+    result = build_proposals(brief, seats, EUROPE_PARTNERS, TODAY)
+
+    [proposal] = result.proposals
+    assert proposal.labels == ("stretched",)
+
+
 def test_a_booking_group_falls_back_to_its_next_cabin_when_its_first_is_sold_out():
     # Ana & Ben need two seats; premium economy has one left.
     [ana_and_ben, *_] = europe_brief().booking_groups
