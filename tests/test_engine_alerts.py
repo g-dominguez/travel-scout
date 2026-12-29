@@ -85,7 +85,7 @@ def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_its_thread():
     [email] = setup.a_round()
 
     assert email.to == PLANNER
-    assert email.subject == "Travel Scout alert: BOS to HND"
+    assert email.subject.startswith("Travel Scout: 1 change, BOS to HND, ")
     assert "XX200" in email.body
     assert f"{APP}/briefs/{setup.brief_id}" in email.body
 
@@ -107,7 +107,7 @@ def test_a_flight_that_sells_out_and_comes_back_is_alerted_again():
     [email] = setup.a_round()
 
     assert sold_out == []
-    assert "back in availability" in email.body
+    assert "· Back" in email.body
 
 
 def test_the_engine_sends_a_weekly_summary_when_nothing_is_new():

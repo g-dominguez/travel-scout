@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from itertools import takewhile
 
-from travel_scout.alerts import AlertHistory, flight_key
+from travel_scout.alert_history import AlertHistory, flight_key
 from travel_scout.brief import Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import PartKind, PositioningPart, Proposal, proposal_id
@@ -43,6 +43,7 @@ class LineView:
     labels: tuple[str, ...]  # e.g. "stretched"
     change: str | None  # what the last alert email said: "New", "price dropped", ...
     groups: tuple[GroupSeats, ...]  # one per Booking Group, in the Brief's order
+    seats: tuple[str, ...]  # seats left per cabin and program, e.g. "economy, aeroplan: 6 left, need 6"
     timing: str  # "same day", or "night before" when the trip to the hub starts earlier
 
 
@@ -273,6 +274,7 @@ def _line(proposal: Proposal, history: AlertHistory) -> LineView:
             )
             for c in p.choices
         ),
+        seats=tuple(count.text for count in p.seats),
         timing=_timing(p),
     )
 
