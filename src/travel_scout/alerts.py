@@ -66,6 +66,7 @@ class AlertHistory:
 class AlertDecision:
     emails: tuple[Email, ...]
     history: AlertHistory
+    changes: tuple[str, ...] = ()  # why the alert email named each flight, in its order
 
 
 def decide_alerts(
@@ -144,6 +145,7 @@ def decide_alerts(
             last_summary=last_summary,
             alerts_since_summary=alerted,
         ),
+        changes=tuple(reason for reason, _ in alerts),
     )
 
 

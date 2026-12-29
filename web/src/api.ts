@@ -25,7 +25,8 @@ export type Message = {
     | "not approved"
     | "note"
     | "stretch question"
-    | "ended";
+    | "ended"
+    | "proposals";
   text: string;
   at: string;
   asks: Ask[];
@@ -49,6 +50,50 @@ export type Proposal = {
   warning: string;
   copy_for_the_group: string;
 };
+// The same Proposals grouped by the day the award flight leaves Europe, then
+// hub city, in the server's order (src/travel_scout/proposal_days.py).
+export type Cabin = "economy" | "premium economy" | "business" | "first";
+export type Money = { amount: string; currency: string };
+export type GroupSeats = {
+  booking_group: string;
+  cabin: Cabin;
+  seats: number;
+  points_per_seat: number;
+  program: string;
+  taxes_per_seat: Money | null;
+  was_points_per_seat: number | null;
+};
+export type LineView = {
+  proposal_id: string;
+  flight_numbers: string | null;
+  departs_at: string | null; // "10:05", local at the hub
+  stops: number;
+  connections: string[];
+  arrives_at: string | null; // local ISO time at the destination
+  labels: string[];
+  change: string | null; // what the last alert email said: "New", "price dropped", ...
+  groups: GroupSeats[];
+  timing: "same day" | "night before";
+};
+export type PositioningStep = {
+  kind: "flight" | "train" | "stay";
+  origin: string;
+  destination: string;
+  on: string;
+  nights: number;
+  cost_per_person: Money | null;
+};
+export type HubView = {
+  city: string;
+  airports: string[];
+  minutes_from_nice: number | null;
+  getting_there: PositioningStep[];
+  cost_per_person: Money | null;
+  best: { cabin: Cabin; points_per_seat: number }[];
+  new_lines: number;
+  lines: LineView[];
+};
+export type DayView = { day: string; hubs: HubView[] };
 export type OpenedProposal = {
   proposal: Proposal;
   rechecked: boolean;
@@ -67,6 +112,7 @@ export type Thread = {
   calls_used_today: number;
   ended_because: string | null;
   proposals: Proposal[];
+  days: DayView[];
 };
 export type ThreadSummary = Pick<Thread, "thread_id" | "title" | "status" | "pending_version">;
 

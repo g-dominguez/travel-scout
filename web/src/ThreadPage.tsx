@@ -3,8 +3,18 @@ import { api, type Message, type Thread } from "./api";
 import { Composer } from "./Composer";
 import { Proposals } from "./Proposals";
 
+type Tab = "chat" | "proposals";
+
+// A link that names a day or hub (?day=&hub=, from an alert email) opens the
+// Proposals tab; anything else opens the chat.
+const firstTab = (): Tab => {
+  const query = new URLSearchParams(window.location.search);
+  return query.has("day") || query.has("hub") ? "proposals" : "chat";
+};
+
 export function ThreadPage({ threadId }: { threadId: string }) {
   const [thread, setThread] = useState<Thread>();
+  const [tab, setTab] = useState<Tab>(firstTab);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -16,13 +26,14 @@ export function ThreadPage({ threadId }: { threadId: string }) {
   }, [threadId]);
 
   useEffect(() => {
+    if (tab !== "chat") return;
     // A Stretch question's email links to #stretch-<n>; otherwise show the latest.
     const target = window.location.hash
       ? document.getElementById(window.location.hash.slice(1))
       : null;
     if (target) target.scrollIntoView();
     else window.scrollTo(0, document.body.scrollHeight);
-  }, [thread?.messages.length]);
+  }, [thread?.messages.length, tab]);
 
   if (error && !thread) return <p className="error page">{error}</p>;
   if (!thread) return <p className="hint page">Loading...</p>;
@@ -73,31 +84,48 @@ export function ThreadPage({ threadId }: { threadId: string }) {
         </p>
       )}
       {error && <p className="error">{error}</p>}
-      <Proposals
-        threadId={threadId}
-        proposals={thread.proposals}
-        onCallsUsed={(used) => setThread({ ...thread, calls_used_today: used })}
-      />
-      <ol className="messages">
-        {thread.messages.map((m, i) => (
-          <MessageView
-            key={i}
-            message={m}
-            canApprove={
-              !ended && !busy && m.card !== null && m.card.version === thread.pending_version
-            }
-            canAnswer={!ended && !busy}
-            approve={approve}
-            answer={answer}
-          />
-        ))}
-      </ol>
-      {!ended && (
-        <Composer
-          placeholder="Answer, or say what to change..."
-          label="Send"
-          send={async (text) => setThread(await api.say(threadId, text))}
+      <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>
+          Chat
+        </button>
+        <button role="tab" aria-selected={tab === "proposals"} onClick={() => setTab("proposals")}>
+          Proposals <span className="count">{thread.proposals.length}</span>
+        </button>
+      </div>
+      {tab === "proposals" ? (
+        <Proposals
+          threadId={threadId}
+          days={thread.days}
+          onCallsUsed={(used) => setThread({ ...thread, calls_used_today: used })}
         />
+      ) : (
+        <>
+          <ol className="messages">
+            {thread.messages.map((m, i) => (
+              <MessageView
+                key={i}
+                message={m}
+                canApprove={
+                  !ended && !busy && m.card !== null && m.card.version === thread.pending_version
+                }
+                canAnswer={!ended && !busy}
+                approve={approve}
+                answer={answer}
+                seeProposals={() => {
+                  setTab("proposals");
+                  window.scrollTo(0, 0);
+                }}
+              />
+            ))}
+          </ol>
+          {!ended && (
+            <Composer
+              placeholder="Answer, or say what to change..."
+              label="Send"
+              send={async (text) => setThread(await api.say(threadId, text))}
+            />
+          )}
+        </>
       )}
     </main>
   );
@@ -109,6 +137,7 @@ function MessageView(props: {
   canAnswer: boolean;
   approve: (version: number) => void;
   answer: (number: number, yes: boolean) => void;
+  seeProposals: () => void;
 }) {
   const m = props.message;
   const mine = m.kind === "planner";
@@ -141,6 +170,11 @@ function MessageView(props: {
             </p>
           )
         ))}
+      {m.kind === "proposals" && (
+        <button className="see-proposals" onClick={props.seeProposals}>
+          See Proposals
+        </button>
+      )}
       {m.card && (
         <div className="card">
           <h3>Brief, version {m.card.version}</h3>

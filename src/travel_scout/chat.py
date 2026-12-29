@@ -162,6 +162,7 @@ class MessageKind(Enum):
     NOTE = "note"  # anything else Travel Scout says
     STRETCH_QUESTION = "stretch question"  # asks to go past a Stretch
     ENDED = "ended"  # the Planner tapped Booked or Stop
+    PROPOSALS = "proposals"  # an alert email went out; says what changed
 
 
 class StretchAnswer(Enum):

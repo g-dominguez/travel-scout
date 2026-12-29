@@ -751,6 +751,8 @@ class Engine:
             )
             for email in decision.emails:
                 self._mailer.send(email)
+            if decision.changes:
+                self._say_what_changed(brief_id, decision.changes)
             # Saved only once sent, so a failed send is decided again next time.
             history = decision.history
             self._storage.save_alert_history(brief_id, history)
@@ -766,6 +768,19 @@ class Engine:
                 self._storage.save_alert_history(brief_id, history)
                 sent[brief_id] += 1
         return sent
+
+    def _say_what_changed(self, brief_id: str, changes: tuple[str, ...]) -> None:
+        """The alert email's news, in the thread too, so the Planner can open
+        the Proposals tab from the chat. Briefs without a thread (added by the
+        admin tool) get only the email."""
+        try:
+            thread = self._storage.thread(brief_id)
+        except KeyError:
+            return
+        text = _what_changed(changes)
+        self._storage.save_thread(
+            brief_id, thread.add(self._message(MessageKind.PROPOSALS, text))
+        )
 
     def _question_email(
         self, brief: Brief, brief_id: str, question: StretchQuestion
@@ -1168,6 +1183,29 @@ class Engine:
     def proposals(self, brief_id: str) -> list[Proposal]:
         """The Brief's current Proposals, as last built."""
         return self._storage.proposals(brief_id)
+
+
+_CHANGE_WORDS = {
+    # what the alert email says -> (one, more than one)
+    "New": ("new Proposal", "new Proposals"),
+    "price dropped": ("price drop", "price drops"),
+    "back in availability": ("back in availability", "back in availability"),
+    "seats running low": ("running low on seats", "running low on seats"),
+}
+
+
+def _what_changed(changes: tuple[str, ...]) -> str:
+    """E.g. "3 new Proposals and 1 price drop.": new first, then drops,
+    flights back and flights low on seats."""
+    parts = []
+    known = [c for c in _CHANGE_WORDS if c in changes]
+    for change in known + [c for c in dict.fromkeys(changes) if c not in _CHANGE_WORDS]:
+        n = changes.count(change)
+        one, more = _CHANGE_WORDS.get(change, (change, change))
+        parts.append(f"{n} {one if n == 1 else more}")
+    if len(parts) > 1:
+        parts[-2:] = [f"{parts[-2]} and {parts[-1]}"]
+    return ", ".join(parts) + "."
 
 
 class _FailureNoting:
