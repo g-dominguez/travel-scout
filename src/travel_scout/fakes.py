@@ -4,14 +4,22 @@ from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from travel_scout.alerts import AlertHistory
 from travel_scout.brief import BriefHistory
+from travel_scout.chat import StretchQuestion, Thread
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
     AwardSourceError,
     Email,
+    Fare,
+    FoundSeats,
+    PositioningPriceError,
+    ModelError,
     Price,
+    SearchPicks,
     SearchRecord,
+    SpendMeterError,
 )
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
@@ -21,7 +29,7 @@ class FakeAwardSource:
     """Answers searches from a list of made-up seats. Records each search.
 
     Set `failing` to fail every call, or add (origin, destination) pairs to
-    `failing_routes` to fail only those, the way an outage would.
+    `failing_routes` to fail any search covering them, the way an outage would.
     """
 
     def __init__(self, seats: list[AwardSeat] | None = None) -> None:
@@ -34,52 +42,76 @@ class FakeAwardSource:
         """Every seat is taken: later searches find nothing."""
         self._seats = []
 
+    def seats_back(self, seats: list[AwardSeat]) -> None:
+        """Seats are found again: later searches find these."""
+        self._seats = list(seats)
+
     def search(self, search: AwardSearch) -> list[AwardSeat]:
         self.searches.append(search)
-        if self.failing or (search.origin, search.destination) in self.failing_routes:
+        if self.failing or any(
+            search.covers(origin, destination)
+            for origin, destination in self.failing_routes
+        ):
             raise AwardSourceError("made-up outage")
         return [
             seat
             for seat in self._seats
-            if seat.origin == search.origin
-            and seat.destination == search.destination
+            if search.covers(seat.origin, seat.destination)
             and search.first_date <= seat.departs_on <= search.last_date
             and seat.cabin in search.cabins
+            and (not search.programs or seat.program in search.programs)
         ]
 
 
 class FakePositioningPrices:
-    """Prices from dictionaries keyed by the call's arguments. Missing means None."""
+    """Prices from dictionaries keyed by route and day. Missing means none
+    found. Records each call in `calls`. Set `failing` to fail every call."""
 
     def __init__(
         self,
-        fares: dict[tuple, Price] | None = None,
+        fares: dict[tuple, list[Fare]] | None = None,
         stays: dict[tuple, Price] | None = None,
         trains: dict[tuple, Price] | None = None,
     ) -> None:
-        self._fares = fares or {}
-        self._stays = stays or {}
-        self._trains = trains or {}
+        self._fares = fares or {}  # (origin, destination, on)
+        self._stays = stays or {}  # (airport, check_in, nights)
+        self._trains = trains or {}  # (origin, destination)
+        self.calls: list[tuple] = []
+        self.failing = False
 
-    def flight_fare(self, origin, destination, on) -> Price | None:
-        return self._fares.get((origin, destination, on))
+    def _call(self, *call) -> None:
+        self.calls.append(call)
+        if self.failing:
+            raise PositioningPriceError("made-up outage")
 
-    def stay(self, city, check_in, nights) -> Price | None:
-        return self._stays.get((city, check_in, nights))
+    def flight_fares(self, origin, destination, on, travelers) -> list[Fare]:
+        self._call("flight_fares", origin, destination, on, travelers)
+        return list(self._fares.get((origin, destination, on), []))
+
+    def stay(self, airport, check_in, nights, travelers) -> Price | None:
+        self._call("stay", airport, check_in, nights, travelers)
+        return self._stays.get((airport, check_in, nights))
 
     def train_estimate(self, origin, destination) -> Price | None:
+        self._call("train_estimate", origin, destination)
         return self._trains.get((origin, destination))
 
 
 class FakeModel:
-    """Replies with scripted answers in order. Records each prompt."""
+    """Replies with scripted answers in order. Records each prompt.
+
+    Set `failing` to fail every call the way a Bedrock outage would.
+    """
 
     def __init__(self, replies: list[str] | None = None) -> None:
         self._replies = deque(replies or [])
         self.prompts: list[str] = []
+        self.failing = False
 
     def respond(self, prompt: str) -> str:
         self.prompts.append(prompt)
+        if self.failing:
+            raise ModelError("made-up outage")
         if not self._replies:
             raise AssertionError("FakeModel has no reply left for this prompt")
         return self._replies.popleft()
@@ -111,20 +143,45 @@ class FakeClock:
 
 
 class FakeSpendMeter:
+    """Reports `spent_usd`. Set `failing` to fail the way an unreadable
+    budget would."""
+
     def __init__(self, spent_usd: Decimal = Decimal(0)) -> None:
         self.spent_usd = spent_usd
+        self.failing = False
 
     def spent_this_month_usd(self) -> Decimal:
+        if self.failing:
+            raise SpendMeterError("made-up outage")
         return self.spent_usd
+
+
+class InMemoryFirecrawlCredits:
+    """Firecrawl credits kept per month in a dictionary."""
+
+    def __init__(self) -> None:
+        self._by_month: dict[str, int] = {}
+
+    def add(self, month: str, credits: int) -> None:
+        self._by_month[month] = self._by_month.get(month, 0) + credits
+
+    def used(self, month: str) -> int:
+        return self._by_month.get(month, 0)
 
 
 class InMemoryStorage:
     def __init__(self) -> None:
         self._briefs: dict[str, BriefHistory] = {}
-        self._seats: dict[str, list[AwardSeat]] = {}
+        self._found: dict[str, dict[AwardSearch, FoundSeats]] = {}
         self._proposals: dict[str, list[Proposal]] = {}
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
+        self._build_inputs: dict[str, object] = {}
+        self._positioning_prices: dict[tuple, tuple[object, datetime]] = {}
+        self._search_picks: dict[str, SearchPicks] = {}
+        self._alert_histories: dict[str, AlertHistory] = {}
+        self._threads: dict[str, Thread] = {}
+        self._stretch_questions: dict[str, dict[int, StretchQuestion]] = {}
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -140,11 +197,14 @@ class InMemoryStorage:
     def brief_ids(self) -> list[str]:
         return list(self._briefs)
 
-    def save_award_seats(self, brief_id: str, seats: list[AwardSeat]) -> None:
-        self._seats[brief_id] = list(seats)
+    def save_found_seats(self, brief_id: str, found: FoundSeats) -> None:
+        self._found.setdefault(brief_id, {})[found.search] = found
 
-    def award_seats(self, brief_id: str) -> list[AwardSeat]:
-        return list(self._seats.get(brief_id, []))
+    def drop_found_seats(self, brief_id: str, search: AwardSearch) -> None:
+        self._found.get(brief_id, {}).pop(search, None)
+
+    def found_seats(self, brief_id: str) -> list[FoundSeats]:
+        return list(self._found.get(brief_id, {}).values())
 
     def save_proposals(self, brief_id: str, proposals: list[Proposal]) -> None:
         self._proposals[brief_id] = list(proposals)
@@ -161,5 +221,54 @@ class InMemoryStorage:
     def record_search(self, record: SearchRecord) -> None:
         self._search_records.append(record)
 
-    def search_records(self) -> list[SearchRecord]:
-        return list(self._search_records)
+    def search_records(self, since: datetime) -> list[SearchRecord]:
+        return sorted(
+            (r for r in self._search_records if r.at >= since), key=lambda r: r.at
+        )
+
+    def save_build_inputs(self, brief_id: str, inputs: object) -> None:
+        self._build_inputs[brief_id] = inputs
+
+    def build_inputs(self, brief_id: str) -> object | None:
+        return self._build_inputs.get(brief_id)
+
+    def save_positioning_price(
+        self, key: tuple, value: object, saved_at: datetime
+    ) -> None:
+        self._positioning_prices[key] = (value, saved_at)
+
+    def positioning_price(self, key: tuple) -> tuple[object, datetime] | None:
+        return self._positioning_prices.get(key)
+
+    def save_search_picks(self, brief_id: str, picks: SearchPicks) -> None:
+        self._search_picks[brief_id] = picks
+
+    def search_picks(self, brief_id: str) -> SearchPicks | None:
+        return self._search_picks.get(brief_id)
+
+    def save_alert_history(self, brief_id: str, history: AlertHistory) -> None:
+        self._alert_histories[brief_id] = history
+
+    def alert_history(self, brief_id: str) -> AlertHistory:
+        return self._alert_histories.get(brief_id, AlertHistory())
+
+    def add_thread(self, thread: Thread) -> str:
+        thread_id = f"thread-{len(self._threads) + 1}"
+        self._threads[thread_id] = thread
+        return thread_id
+
+    def thread(self, thread_id: str) -> Thread:
+        return self._threads[thread_id]
+
+    def save_thread(self, thread_id: str, thread: Thread) -> None:
+        self._threads[thread_id] = thread
+
+    def thread_ids(self) -> list[str]:
+        return list(self._threads)
+
+    def save_stretch_question(self, brief_id: str, question: StretchQuestion) -> None:
+        self._stretch_questions.setdefault(brief_id, {})[question.number] = question
+
+    def stretch_questions(self, brief_id: str) -> list[StretchQuestion]:
+        found = self._stretch_questions.get(brief_id, {})
+        return [found[number] for number in sorted(found)]

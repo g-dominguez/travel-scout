@@ -1,0 +1,6 @@
+{"picks": [
+  {"origins": ["NCE", "LHR"], "destinations": ["LAX"], "dates": [["2027-07-17", "2027-07-19"], ["2027-07-17", "2027-07-17"]], "programs": []},
+  {"origins": ["CDG", "AMS"], "destinations": ["SFO", "JFK"], "dates": [["2027-07-18", "2027-07-19"]], "programs": ["flyingblue", "delta"]},
+  {"origins": ["NCE", "FCO", "MXP"], "destinations": ["JFK", "EWR", "SFO"], "dates": [["2027-07-19", "2027-07-19"]], "programs": []},
+  {"origins": ["LHR"], "destinations": ["ORD", "LAX"], "dates": [["2027-07-17", "2027-07-17"]], "programs": []}
+]}

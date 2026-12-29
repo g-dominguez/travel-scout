@@ -1,0 +1,7 @@
+```json
+{"picks": [
+  {"origins": ["NCE", "LHR", "MAD"], "destinations": ["LAX"], "dates": [["2027-07-17", "2027-07-19"]], "programs": []},
+  {"origins": ["NCE", "LHR"], "destinations": ["LAX", "JFK", "EWR"], "dates": [["2027-07-17", "2027-07-17"], ["2027-07-18", "2027-07-18"]], "programs": []},
+  {"origins": ["FCO", "MXP"], "destinations": ["EWR", "JFK"], "dates": [["2027-07-17", "2027-07-18"]], "programs": ["united", "aeroplan", "delta"]}
+]}
+```

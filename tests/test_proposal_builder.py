@@ -167,6 +167,29 @@ def test_a_proposal_within_every_limit_is_not_labeled_stretched():
     assert "stretched" not in proposal.labels
 
 
+def test_a_flight_landing_after_arrive_by_with_no_stretch_is_never_proposed():
+    # Arrive by July 19, no Stretch. The flight leaves the 19th, lands the 20th.
+    late = dict(departs_on=date(2027, 7, 19), departs_at="2027-07-19T17:00:00",
+                arrives_at="2027-07-20T08:30:00")
+    seats = [seat(cabin=PE, **late), seat(cabin=Y, points_per_seat=30_000, **late)]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert result.proposals == ()
+
+
+def test_a_flight_landing_inside_the_arrive_by_stretch_is_proposed_and_labeled_stretched():
+    brief = replace(europe_brief(), arrive_by_stretch_days=1)
+    late = dict(departs_on=date(2027, 7, 19), departs_at="2027-07-19T17:00:00",
+                arrives_at="2027-07-20T08:30:00")
+    seats = [seat(cabin=PE, **late), seat(cabin=Y, points_per_seat=30_000, **late)]
+
+    result = build_proposals(brief, seats, EUROPE_PARTNERS, TODAY)
+
+    [proposal] = result.proposals
+    assert proposal.labels == ("stretched",)
+
+
 def test_a_booking_group_falls_back_to_its_next_cabin_when_its_first_is_sold_out():
     # Ana & Ben need two seats; premium economy has one left.
     [ana_and_ben, *_] = europe_brief().booking_groups
@@ -573,3 +596,60 @@ def test_copy_for_the_group_lists_every_card_that_transfers_and_says_seat_for_on
         "  Transfer from: Chase to aeroplan, 1:1 or Amex to aeroplan, 1:1\n"
         in proposal.copy_for_the_group
     )
+
+
+def test_a_proposal_that_needs_positioning_does_not_drop_one_before_positioning_is_priced():
+    # Rome to LAX beats Nice to LAX on points and taxes, but getting to Rome
+    # isn't priced yet, so Nice to LAX may still be cheaper in cash overall.
+    seats = [
+        seat(flight_numbers="XX100", cabin=PE, points_per_seat=58_000, taxes_per_seat=usd("200")),
+        seat(flight_numbers="XX100", cabin=Y, points_per_seat=35_000, taxes_per_seat=usd("200")),
+        seat(origin="FCO", flight_numbers="XX300", cabin=PE, points_per_seat=55_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=Y, points_per_seat=30_000),
+    ]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert sorted(flights(result)) == ["XX100", "XX300"]
+
+
+def test_a_proposal_that_needs_no_positioning_drops_one_it_beats_that_does():
+    seats = [
+        seat(flight_numbers="XX100", cabin=PE, points_per_seat=55_000),
+        seat(flight_numbers="XX100", cabin=Y, points_per_seat=30_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=PE, points_per_seat=58_000),
+        seat(origin="FCO", flight_numbers="XX300", cabin=Y, points_per_seat=35_000, taxes_per_seat=usd("200")),
+    ]
+
+    result = build_proposals(europe_brief(), seats, EUROPE_PARTNERS, TODAY)
+
+    assert flights(result) == ["XX100"]
+
+
+def test_flights_without_flight_numbers_on_different_programs_or_airlines_get_their_own_ids():
+    from travel_scout.proposal import proposal_id
+
+    unnumbered = dict(flight_numbers=None, cabin=PE, points_per_seat=40_000)
+    seats = [
+        seat(program="aeroplan", airlines="XX", **unnumbered),
+        seat(program="flyingblue", airlines="XX", **unnumbered),
+        seat(program="aeroplan", airlines="YY", **unnumbered),
+    ]
+    solo_pe = replace(
+        solo_brief(),
+        origin="NCE",
+        destination="LAX",
+        leave_no_earlier_than=date(2027, 7, 17),
+        arrive_by=date(2027, 7, 19),
+        booking_groups=(
+            BookingGroup(("Gus",), frozenset({AMEX}), acceptable_cabins=(PE,)),
+        ),
+        points_limits={PE: solo_brief().points_limits[J]},
+    )
+
+    result = build_proposals(
+        solo_pe, seats, partners((AMEX, "aeroplan"), (AMEX, "flyingblue")), TODAY
+    )
+
+    assert len(result.proposals) == 3
+    assert len({proposal_id(p) for p in result.proposals}) == 3

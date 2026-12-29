@@ -2,19 +2,23 @@
 labeled Proposals for a Brief. No model is involved in these rules."""
 
 from collections import defaultdict
-from dataclasses import dataclass
-from datetime import date
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from travel_scout.brief import BookingGroup, Brief
+from travel_scout.brief import BookingGroup, Brief, Cabin, PointsLimit
 from travel_scout.ports import AwardSeat
 from travel_scout.proposal import (
     CheaperCabin,
     GroupChoice,
+    PartKind,
+    PositioningPart,
     Proposal,
     SeatCount,
-    total_taxes,
 )
+
+SEPARATE_TICKETS = "separate tickets"
 from travel_scout.transfer_partners import TransferPartnerList
 
 
@@ -30,7 +34,74 @@ def build_proposals(
     transfer_partners: TransferPartnerList,
     today: date,
 ) -> BuiltProposals:
+    """Award Proposals, before any Positioning is priced. A flight that lands
+    after "arrive by" plus its Stretch is never proposed."""
+    last_day = brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+    in_time = [s for s in award_seats if _landing_day(s) <= last_day]
     proposals = []
+    for choices, picked in _picks(brief, in_time, transfer_partners):
+        first = picked[0]
+        proposal = Proposal(
+            origin=first.origin,
+            destination=first.destination,
+            departs_on=first.departs_on,
+            choices=tuple(choices),
+            departs_at=first.departs_at,
+            arrives_at=first.arrives_at,
+            flight_numbers=first.flight_numbers,
+            stops=first.stops,
+            connections=first.connections,
+            seats=_seat_counts(brief.booking_groups, picked),
+            airlines=first.airlines,
+        )
+        proposals.append(_labeled(brief, proposal))
+    # Positioning isn't priced yet, so only a Proposal that needs none can
+    # be sure to cost less cash in the end.
+    kept = [
+        p
+        for p in proposals
+        if not any(_beats(o, p) for o in proposals if not needs_positioning(brief, o))
+    ]
+    warning = transfer_partners.staleness_warning(today)
+    return BuiltProposals(
+        proposals=tuple(sorted(kept, key=_order)),
+        warnings=(warning,) if warning else (),
+    )
+
+
+def with_positioning(
+    brief: Brief,
+    built: BuiltProposals,
+    positioning: Mapping[int, tuple[PositioningPart, ...]],
+) -> BuiltProposals:
+    """The Proposals with their Positioning added, keyed by place in
+    `built.proposals`. Labels and Cash Limit status now count it, and a
+    Proposal beaten on both points and cash, Positioning included, is dropped."""
+    proposals = [
+        _labeled(brief, replace(p, positioning=positioning.get(i, p.positioning)))
+        for i, p in enumerate(built.proposals)
+    ]
+    kept = [p for p in proposals if not any(_beats(o, p) for o in proposals)]
+    return BuiltProposals(tuple(sorted(kept, key=_order)), built.warnings)
+
+
+def award_choices(
+    brief: Brief, award_seats: list[AwardSeat], transfer_partners: TransferPartnerList
+) -> list[tuple[list[GroupChoice], AwardSeat]]:
+    """For each flight every Booking Group can book, what each group books,
+    with one of the flight's seats for its details."""
+    return [
+        (choices, picked[0])
+        for choices, picked in _picks(brief, award_seats, transfer_partners)
+    ]
+
+
+def _picks(
+    brief: Brief, award_seats: list[AwardSeat], transfer_partners: TransferPartnerList
+) -> list[tuple[list[GroupChoice], list[AwardSeat]]]:
+    """For each flight every Booking Group can book, what each group books
+    and the seat it books, in Booking Group order."""
+    found = []
     for flight_seats in _by_flight(award_seats).values():
         options = [
             _options(brief, group, flight_seats, transfer_partners)
@@ -55,29 +126,22 @@ def build_proposals(
             )
             for index, (group, seat) in enumerate(zip(brief.booking_groups, picked))
         ]
-        first = flight_seats[0]
-        cash = _cash(choices)
-        proposals.append(
-            Proposal(
-                origin=first.origin,
-                destination=first.destination,
-                departs_on=first.departs_on,
-                choices=tuple(choices),
-                departs_at=first.departs_at,
-                flight_numbers=first.flight_numbers,
-                stops=first.stops,
-                connections=first.connections,
-                labels=_labels(brief, choices, cash),
-                cash_limit_status=_cash_limit_status(brief, choices, cash),
-                seats=_seat_counts(brief.booking_groups, picked),
-            )
-        )
-    kept = [p for p in proposals if not any(_beats(o, p) for o in proposals)]
-    warning = transfer_partners.staleness_warning(today)
-    return BuiltProposals(
-        proposals=tuple(sorted(kept, key=_order)),
-        warnings=(warning,) if warning else (),
-    )
+        found.append((choices, picked))
+    return found
+
+
+def _landing_day(flight: AwardSeat | Proposal) -> date:
+    """The local day the flight lands. The departure day when the source gave
+    no arrival time."""
+    if flight.arrives_at:
+        return date.fromisoformat(flight.arrives_at[:10])
+    return flight.departs_on
+
+
+def needs_positioning(brief: Brief, proposal: Proposal) -> bool:
+    """True when the award flight doesn't start at the Brief's starting point
+    or doesn't end at its destination."""
+    return (proposal.origin, proposal.destination) != (brief.origin, brief.destination)
 
 
 def _by_flight(award_seats: list[AwardSeat]) -> dict[tuple, list[AwardSeat]]:
@@ -203,38 +267,109 @@ def _beats(one: Proposal, other: Proposal) -> bool:
     return one.points < other.points and one_cash.amount < other_cash.amount
 
 
-def _cash(choices: list[GroupChoice]) -> Decimal | None:
-    """Taxes and fees for every Traveler in USD, or None if that can't be told."""
-    cash = total_taxes(choices)
+def _labeled(brief: Brief, proposal: Proposal) -> Proposal:
+    return replace(
+        proposal,
+        labels=_labels(brief, proposal),
+        cash_limit_status=_cash_limit_status(brief, proposal),
+    )
+
+
+def _usd(proposal: Proposal) -> Decimal | None:
+    """Cash for every Traveler in USD, or None if that can't be told."""
+    cash = proposal.cash
     return cash.amount if cash and cash.currency == "USD" else None
 
 
-def _labels(
-    brief: Brief, choices: list[GroupChoice], cash: Decimal | None
-) -> tuple[str, ...]:
+def _labels(brief: Brief, proposal: Proposal) -> tuple[str, ...]:
     labels = []
-    if any(c.points_per_seat > brief.points_limits[c.cabin].points for c in choices):
+    choices = proposal.choices + tuple(
+        c for part in proposal.positioning for c in part.choices
+    )
+    last_day = _landing_day(proposal)
+    for part in proposal.positioning:
+        if part.kind != PartKind.STAY:
+            last_day = part.on
+    if any(c.points_per_seat > brief.points_limits[c.cabin].points for c in choices) or (
+        last_day > brief.arrive_by
+    ):
         labels.append("stretched")
+    if any(SEPARATE_TICKETS in part.labels for part in proposal.positioning):
+        labels.append(SEPARATE_TICKETS)
+    cash = _usd(proposal)
     if brief.cash_limit and cash is not None and cash > brief.cash_limit.usd:
         labels.append("over Cash Limit")
     return tuple(labels)
 
 
-def _cash_limit_status(
-    brief: Brief, choices: list[GroupChoice], cash: Decimal | None
-) -> str | None:
-    """How the taxes and fees for every Traveler compare with the Cash Limit,
-    to the nearest $10, e.g. "about $150 over"."""
+def _cash_limit_status(brief: Brief, proposal: Proposal) -> str | None:
+    """How the cash for every Traveler, taxes and fees plus Positioning,
+    compares with the Cash Limit, to the nearest $10, e.g. "about $150 over"."""
     if brief.cash_limit is None:
         return None
+    cash = _usd(proposal)
     if cash is None:
-        taxes = [c.taxes_per_seat for c in choices]
+        taxes = [c.taxes_per_seat for c in proposal.choices]
         if None in taxes:
             return "unknown: taxes not given for every seat"
-        currencies = sorted({t.currency for t in taxes})
-        return f"unknown: taxes are in {' and '.join(currencies)}"
+        for part in proposal.positioning:
+            if part.cost is None:
+                return f"unknown: no price found for {part.what}"
+        costs = taxes + [part.cost for part in proposal.positioning]
+        currencies = sorted({c.currency for c in costs})
+        what = "costs" if proposal.positioning else "taxes"
+        return f"unknown: {what} are in {' and '.join(currencies)}"
     difference = cash - brief.cash_limit.usd
     rounded = int((abs(difference) / 10).quantize(Decimal(1), ROUND_HALF_UP) * 10)
     if difference > 0:
         return f"about ${rounded:,} over" if rounded else "a few dollars over"
     return f"about ${rounded:,} under" if rounded else "right at the limit"
+
+
+@dataclass(frozen=True)
+class PastAStretch:
+    """A flight that would make a Proposal if one cabin's Points Limit bent
+    past its Stretch, up to `points_per_seat`."""
+
+    cabin: Cabin
+    points_per_seat: int
+    proposal: Proposal
+
+
+def past_a_stretch(
+    brief: Brief,
+    award_seats: list[AwardSeat],
+    transfer_partners: TransferPartnerList,
+    today: date,
+    refused: Mapping[Cabin, int] = {},
+) -> PastAStretch | None:
+    """The smallest bend past a Stretch, in one cabin, that would make some
+    flight a Proposal; None if none would. Only one cabin bends at a time.
+    `refused` holds, per cabin, the fewest points the Planner already said
+    no to: bends to that many points or more aren't offered. Ties go to the
+    earlier cabin in the Brief, then the better Proposal."""
+    found: list[tuple[int, int, PastAStretch]] = []
+    for order, (cabin, limit) in enumerate(brief.points_limits.items()):
+        allowed = limit.points + limit.stretch
+        unlimited = replace(
+            brief,
+            points_limits={
+                **brief.points_limits,
+                cabin: PointsLimit(limit.points, stretch=_NO_LIMIT),
+            },
+        )
+        built = build_proposals(unlimited, award_seats, transfer_partners, today)
+        for proposal in built.proposals:
+            needed = max(
+                (c.points_per_seat for c in proposal.choices if c.cabin == cabin),
+                default=0,
+            )
+            if needed <= allowed or needed >= refused.get(cabin, _NO_LIMIT):
+                continue
+            found.append((needed - allowed, order, PastAStretch(cabin, needed, proposal)))
+    if not found:
+        return None
+    return min(found, key=lambda f: (f[0], f[1]))[2]
+
+
+_NO_LIMIT = 10**12

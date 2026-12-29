@@ -6,6 +6,7 @@ import io
 import json
 import urllib.error
 import urllib.parse
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -24,8 +25,8 @@ PE, Y, J = Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY, Cabin.BUSINESS
 
 def bos_hnd(*cabins: Cabin) -> AwardSearch:
     return AwardSearch(
-        origin="BOS",
-        destination="HND",
+        origins="BOS",
+        destinations="HND",
         first_date=date(2027, 3, 1),
         last_date=date(2027, 3, 7),
         cabins=frozenset(cabins),
@@ -89,6 +90,7 @@ def test_a_flight_is_read_with_its_details():
     assert connecting.taxes_per_seat == Money(Decimal("70.20"), "USD")
     assert connecting.seats_left == 4
     assert connecting.departs_at == "2027-03-03T07:40:00"  # local time, no "Z"
+    assert connecting.arrives_at == "2027-03-04T16:15:00"  # local time at HND
     assert connecting.airlines == "ZZ, QQ"
     assert connecting.flight_numbers == "ZZ 210, QQ 7"
     assert connecting.stops == 1
@@ -182,6 +184,57 @@ def test_sends_the_route_dates_and_flight_details_request():
     assert params["take"] == "1000"
 
 
+def test_one_search_sends_several_origins_and_destinations_comma_separated():
+    # https://developers.seats.aero/reference/cached-search: origin_airport and
+    # destination_airport are "Comma-delimited if multiple, such as SFO,LAX".
+    urlopen = fixture("empty.json")
+    search = replace(
+        bos_hnd(J),
+        origins=frozenset({"JFK", "BOS"}),
+        destinations=frozenset({"NRT", "HND"}),
+    )
+    source(urlopen).search(search)
+
+    params = sent_params(urlopen)
+    assert params["origin_airport"] == "BOS,JFK"
+    assert params["destination_airport"] == "HND,NRT"
+
+
+def test_seats_on_every_route_of_a_several_airport_search_come_back():
+    items = [
+        {
+            "Date": "2027-03-02",
+            "Source": "aeroplan",
+            "Route": {"OriginAirport": origin, "DestinationAirport": destination},
+            "JAvailable": True,
+            "JMileageCost": "85000",
+            "JRemainingSeats": 2,
+        }
+        for origin, destination in [("BOS", "HND"), ("JFK", "NRT")]
+    ]
+    search = replace(
+        bos_hnd(J), origins=frozenset({"BOS", "JFK"}), destinations=frozenset({"HND", "NRT"})
+    )
+
+    seats = source(answering({"data": items, "hasMore": False})).search(search)
+
+    assert sorted((s.origin, s.destination) for s in seats) == [
+        ("BOS", "HND"),
+        ("JFK", "NRT"),
+    ]
+
+
+def test_more_results_than_one_page_holds_is_logged_without_content(caplog):
+    # Only the first 1,000 results come back; paging would spend more calls.
+    with caplog.at_level("WARNING"):
+        source(answering({"data": [], "hasMore": True})).search(bos_hnd(J))
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "seats.aero had more results than one call returns (take=1000); "
+        "the rest were left out"
+    ]
+
+
 def test_one_cabin_is_sent_as_seats_aeros_cabin_name():
     urlopen = fixture("empty.json")
     source(urlopen).search(bos_hnd(PE))
@@ -195,6 +248,21 @@ def test_several_cabins_are_filtered_here_not_by_seats_aero():
     source(urlopen).search(bos_hnd(PE, Y))
 
     assert "cabins" not in sent_params(urlopen)
+
+
+def test_programs_are_sent_as_seats_aeros_sources():
+    urlopen = fixture("empty.json")
+    search = replace(bos_hnd(J), programs=frozenset({"united", "aeroplan"}))
+    source(urlopen).search(search)
+
+    assert sent_params(urlopen)["sources"] == "aeroplan,united"
+
+
+def test_a_search_for_every_program_sends_no_sources():
+    urlopen = fixture("empty.json")
+    source(urlopen).search(bos_hnd(J))
+
+    assert "sources" not in sent_params(urlopen)
 
 
 def test_a_search_with_no_cabins_is_refused_without_a_call():

@@ -3,26 +3,88 @@
 It holds no state of its own between calls; everything lives in Storage.
 """
 
-from dataclasses import dataclass
-from datetime import date, timedelta, timezone
+import logging
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
-from travel_scout.brief import Brief, BriefHistory, EndReason
+from travel_scout.alerts import decide_alerts
+from travel_scout.brief import (
+    Brief,
+    BriefHistory,
+    Cabin,
+    EndReason,
+    InvalidBrief,
+    PointsLimit,
+)
+from travel_scout.chat import (
+    BriefCard,
+    Message,
+    MessageKind,
+    StretchAnswer,
+    StretchQuestion,
+    Thread,
+    ThreadStatus,
+    ThreadView,
+    UnreadableReply,
+    apply_extraction,
+    brief_from,
+    card_rows,
+    default_question,
+    extraction_prompt,
+    missing,
+    question_prompt,
+    reach_notes,
+    read_extraction,
+    title_of,
+    with_vague_words,
+)
 from travel_scout.ports import (
     AwardSearch,
+    AwardSeat,
     AwardSource,
     AwardSourceError,
     Clock,
+    Email,
+    FoundSeats,
     Mailer,
     Model,
+    ModelError,
     Outcome,
+    PositioningPriceError,
     PositioningPrices,
+    SearchPicks,
     SearchRecord,
     SpendMeter,
+    SpendMeterError,
     Storage,
 )
-from travel_scout.proposal import Proposal
-from travel_scout.proposal_builder import build_proposals
+from travel_scout.positioning import (
+    PositioningPricer,
+    SavedPrices,
+    choose_positioning,
+    default_picks,
+)
+from travel_scout.proposal import (
+    PositioningPart,
+    Proposal,
+    ProposalView,
+    view_of,
+)
+from travel_scout.proposal import proposal_id as proposal_id_of
+from travel_scout.proposal_builder import (
+    BuiltProposals,
+    build_proposals,
+    needs_positioning,
+    past_a_stretch,
+    with_positioning,
+)
+from travel_scout.search_picks import check_picks, prompt_for
 from travel_scout.transfer_partners import TransferPartnerList
+
+logger = logging.getLogger(__name__)
+"""Warnings carry error codes and reasons, never the Planner's words or the
+model's replies."""
 
 NO_TRANSFER_PARTNERS = (
     "There is no Transfer Partner list yet, so no Proposals can be built."
@@ -30,6 +92,45 @@ NO_TRANSFER_PARTNERS = (
 
 DAILY_CALLS = 600
 """seats.aero calls a day for all Briefs together. The day resets at midnight UTC."""
+
+MONTHLY_SPEND_CAP_USD = Decimal(25)
+"""Bedrock, AWS and Firecrawl together, per calendar month. At the cap the
+Engine stops search picks and Proposal building; searches keep running."""
+
+
+SEARCH_RECORD_SHOWN = timedelta(days=14)
+"""How far back the search record is read for search picks and the admin
+tool. Storage keeps records longer than this (30 days in DynamoDB)."""
+
+REPEAT_INTERVAL = timedelta(hours=6)
+"""The least time before the runner repeats an identical search for a Brief.
+seats.aero's cached availability changes slowly, so once every search a Brief
+has was made within this time, the Brief makes no call that run and the rest
+of its share goes unused. Only calls that got an answer (seats or no seats)
+count: a failed call is tried again on the next run."""
+
+RECHECK_REUSE = timedelta(minutes=10)
+"""A Proposal opened again this soon after a recheck spends no new call."""
+
+NOT_RECHECKED_ENDED = "Not rechecked: this Brief has ended. These are the seats last seen."
+RECHECK_FAILED = (
+    "The recheck call failed, which says nothing about availability. "
+    "These are the seats last seen."
+)
+GONE = (
+    "this flight no longer has seats for every Booking Group within the "
+    "Brief. These are the seats last seen."
+)
+
+
+@dataclass(frozen=True)
+class OpenedProposal:
+    """A Proposal the Planner opened: rechecked if it could be, and why not
+    if it wasn't."""
+
+    proposal: ProposalView
+    rechecked: bool
+    note: str
 
 
 @dataclass(frozen=True)
@@ -51,7 +152,16 @@ class Engine:
         clock: Clock,
         storage: Storage,
         spend_meter: SpendMeter,
+        planner_email: str,
+        app_url: str,
+        spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
+        repeat_interval: timedelta = REPEAT_INTERVAL,
     ) -> None:
+        """`planner_email` is where alerts and summaries go. `app_url` is the
+        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
+        `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`).
+        `repeat_interval` is the least time between identical searches (see
+        `REPEAT_INTERVAL`)."""
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -59,6 +169,10 @@ class Engine:
         self._clock = clock
         self._storage = storage
         self._spend_meter = spend_meter
+        self._planner_email = planner_email
+        self._app_url = app_url.rstrip("/")
+        self._spend_cap_usd = spend_cap_usd
+        self._repeat_interval = repeat_interval
 
     def draft(self, brief: Brief) -> str:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
@@ -96,11 +210,14 @@ class Engine:
         )
         return CallShare(calls_a_day, used_today)
 
-    def search_record(self, brief_id: str) -> list[SearchRecord]:
-        """Every search made for the Brief and its outcome, oldest first."""
+    def search_record(
+        self, brief_id: str, within: timedelta = SEARCH_RECORD_SHOWN
+    ) -> list[SearchRecord]:
+        """The searches made for the Brief in the last `within` (14 days by
+        default) and their outcomes, oldest first."""
         return [
             record
-            for record in self._storage.search_records()
+            for record in self._storage.search_records(since=self._clock.now() - within)
             if record.brief_id == brief_id
         ]
 
@@ -112,23 +229,15 @@ class Engine:
             share = self.call_share(brief_id)
             if share.used_today >= share.calls_a_day:
                 continue
-            search = AwardSearch(
-                origin=brief.origin,
-                destination=brief.destination,
-                first_date=brief.leave_no_earlier_than,
-                last_date=brief.arrive_by,
-                cabins=frozenset(
-                    cabin
-                    for group in brief.booking_groups
-                    for cabin in group.acceptable_cabins
-                ),
-            )
+            search = self._next_search(brief_id, brief)
+            if search is None:
+                continue  # every search ran lately; nothing is repeated early
             at = self._clock.now()
             try:
                 seats = self._award_source.search(search)
             except AwardSourceError:
                 # An outage says nothing about availability: keep the last
-                # seats found and record the call as failed.
+                # seats this search found and record the call as failed.
                 self._storage.record_search(
                     SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
                 )
@@ -142,14 +251,159 @@ class Engine:
                     seats_found=len(seats),
                 )
             )
-            self._storage.save_award_seats(brief_id, seats)
+            if seats:
+                self._storage.save_found_seats(
+                    brief_id, FoundSeats(search, at, tuple(seats))
+                )
+            else:
+                # No seats clears only this search's seats.
+                self._storage.drop_found_seats(brief_id, search)
+            self._drop_covered(brief_id, search)
+
+    def _drop_covered(self, brief_id: str, search: AwardSearch) -> None:
+        """Forget what earlier searches found when this one covered their
+        dates still to come with the same route, cabins and programs: it saw
+        the same flights later. The route search starts at today, so without
+        this yesterday's would keep seats today's no longer finds."""
+        today = self._today()
+        for found in self._storage.found_seats(brief_id):
+            old = found.search
+            same_filters = old != search and search == replace(
+                old, first_date=search.first_date, last_date=search.last_date
+            )
+            if (
+                same_filters
+                and search.first_date <= max(old.first_date, today)
+                and old.last_date <= search.last_date
+            ):
+                self._storage.drop_found_seats(brief_id, old)
+
+    def pick_searches(self) -> None:
+        """Once a day per running Brief, and again that day whenever a new
+        version is approved (or its cards reach different programs): ask the
+        model for the day's searches within the calls left today, and keep
+        the picks code accepts. Skipped at the spend cap; without current
+        picks the runner searches each Brief's own route."""
+        if self.spend_cap_reached():
+            return
+        today = self._today()
+        for brief_id, brief in self._running_briefs():
+            if self.todays_searches(brief_id) is not None:
+                continue
+            share = self.call_share(brief_id)
+            calls_left = max(share.calls_a_day - share.used_today, 0)
+            programs = self._reachable_programs(brief)
+            prompt = prompt_for(
+                brief,
+                day=today,
+                calls_left=calls_left,
+                programs=programs,
+                records=self.search_record(brief_id),
+                repeat_every=self._repeat_interval,
+            )
+            try:
+                reply = self._model.respond(prompt)
+            except ModelError as e:
+                logger.warning("Search picks for Brief %s: %s", brief_id, e)
+                # Nothing is kept, so the next run today asks again. Until
+                # then the runner searches the Brief's own route.
+                continue
+            picks = check_picks(
+                reply, brief, day=today, calls_left=calls_left, programs=programs
+            )
+            self._storage.save_search_picks(brief_id, picks)
+
+    def spend_cap_reached(self) -> bool:
+        """Whether this month's spend has reached the cap. A spend that can't
+        be read counts as reached, so nothing that costs money runs blind."""
+        try:
+            return self._spend_meter.spent_this_month_usd() >= self._spend_cap_usd
+        except SpendMeterError:
+            return True
+
+    def spend_warning(self) -> str | None:
+        """What the Planner should know about the spend cap, if anything."""
+        try:
+            spent = self._spend_meter.spent_this_month_usd()
+        except SpendMeterError as e:
+            return (
+                f"This month's spend couldn't be read ({e}), so search picks "
+                "and Proposal building are paused until it can be. Award "
+                "searches keep running."
+            )
+        if spent < self._spend_cap_usd:
+            return None
+        return (
+            f"This month's spend has reached the ${self._spend_cap_usd:,.2f} cap, "
+            "so search picks and Proposal building are paused until next "
+            "month. Award searches keep running."
+        )
+
+    def _reachable_programs(self, brief: Brief) -> frozenset[str]:
+        """The Loyalty Programs any of the Brief's Booking Groups can reach."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return frozenset()
+        cards = frozenset(
+            card for group in brief.booking_groups for card in group.card_programs
+        )
+        return partners.programs_for(cards)
+
+    def todays_searches(self, brief_id: str) -> SearchPicks | None:
+        """The searches picked today for the Brief's running version, or None
+        if none were. Picks made for an earlier version, or before its cards
+        reached the programs they reach now, don't count."""
+        picks = self._storage.search_picks(brief_id)
+        brief = self.running_brief(brief_id)
+        if (
+            picks is None
+            or brief is None
+            or picks.day != self._today()
+            or picks.brief != brief
+            or picks.programs != self._reachable_programs(brief)
+        ):
+            return None
+        return picks
+
+    def _next_search(self, brief_id: str, brief: Brief) -> AwardSearch | None:
+        """The next search due for the Brief, or None if none is.
+
+        The searches are today's picks or, without picks for today, the
+        Brief's own route from today (UTC) or "leave no earlier than",
+        whichever is later, to its last day. A search is due unless it got an
+        answer (seats or no seats) within the repeat interval; a failed call
+        leaves it due. Of those due, the one tried longest ago goes first,
+        never-tried first and in pick order among equals, so a search that
+        keeps failing doesn't hold up the rest."""
+        today = self._today()
+        picks = self.todays_searches(brief_id)
+        if picks is not None and picks.searches:
+            candidates = picks.searches
+        else:
+            candidates = (_route_search(brief, today),)
+        now = self._clock.now()
+        answered: set[AwardSearch] = set()
+        last_tried: dict[AwardSearch, int] = {}
+        midnight = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
+        records = self.search_record(
+            brief_id, within=max(self._repeat_interval, now - midnight)
+        )
+        for position, record in enumerate(records):  # oldest first
+            last_tried[record.search] = position
+            if record.outcome != Outcome.FAILED and now - record.at < self._repeat_interval:
+                answered.add(record.search)
+        due = [search for search in candidates if search not in answered]
+        if not due:
+            return None
+        return min(due, key=lambda search: last_tried.get(search, -1))
 
     def keep_transfer_partners(self, partners: TransferPartnerList) -> None:
         """The Planner's Transfer Partner list, replacing any kept before."""
         self._storage.save_transfer_partners(partners)
 
     def warnings(self) -> list[str]:
-        """What the Planner should fix, such as a stale Transfer Partner list."""
+        """What the Planner should fix, such as a stale Transfer Partner list.
+        The spend cap has its own `spend_warning`."""
         partners = self._storage.transfer_partners()
         if partners is None:
             return [NO_TRANSFER_PARTNERS]
@@ -157,16 +411,362 @@ class Engine:
         return [warning] if warning else []
 
     def build_proposals(self) -> None:
-        """Rebuild each running Brief's ranked Proposals from its latest seats.
-        Without a Transfer Partner list no seat is bookable, so none are built."""
+        """Rebuild each running Brief's ranked Proposals from its current seats.
+        Without a Transfer Partner list no seat is bookable, so none are built.
+        Skipped at the spend cap: the last Proposals built stay as they are."""
+        if self.spend_cap_reached():
+            return
         partners = self._storage.transfer_partners()
         if partners is None:
             return
         for brief_id, brief in self._running_briefs():
-            built = build_proposals(
-                brief, self._storage.award_seats(brief_id), partners, self._today()
+            seats = self._current_seats(brief_id, brief)
+            # Last Seen is left out: seats.aero refreshes it with nothing
+            # else changed, and that alone needs no model call or prices.
+            inputs = (brief, [replace(seat, last_seen=None) for seat in seats], partners)
+            if self._storage.build_inputs(brief_id) == inputs:
+                self._refresh_last_seen(brief_id, brief, seats, partners)
+                continue
+            built = build_proposals(brief, seats, partners, self._today())
+            positioning, complete = self._positioning(
+                brief_id, brief, built, partners
             )
+            built = with_positioning(brief, built, positioning)
             self._storage.save_proposals(brief_id, list(built.proposals))
+            if not built.proposals:
+                self._ask_past_a_stretch(brief_id, brief, seats, partners)
+            if complete:
+                # Otherwise the next build tries again: the model call, a
+                # price lookup or an award Positioning search fell short.
+                self._storage.save_build_inputs(brief_id, inputs)
+
+    def _refresh_last_seen(
+        self,
+        brief_id: str,
+        brief: Brief,
+        seats: list[AwardSeat],
+        partners: TransferPartnerList,
+    ) -> None:
+        """The kept Proposals with each Booking Group's Last Seen taken from
+        the current seats. Building from the seats is plain code: no model
+        call and no prices."""
+        kept = self._storage.proposals(brief_id)
+        built = build_proposals(brief, seats, partners, self._today())
+        rebuilt = {proposal_id_of(p): p for p in built.proposals}
+        refreshed = []
+        for proposal in kept:
+            match = rebuilt.get(proposal_id_of(proposal))
+            if match is None:
+                refreshed.append(proposal)
+                continue
+            seen = {c.booking_group: c.last_seen for c in match.choices}
+            choices = tuple(
+                replace(c, last_seen=seen.get(c.booking_group, c.last_seen))
+                for c in proposal.choices
+            )
+            refreshed.append(replace(proposal, choices=choices))
+        if refreshed != kept:
+            self._storage.save_proposals(brief_id, refreshed)
+
+    def _ask_past_a_stretch(
+        self,
+        brief_id: str,
+        brief: Brief,
+        seats: list[AwardSeat],
+        partners: TransferPartnerList,
+    ) -> None:
+        """The rule for Stretch questions, kept in code: when a build leaves a
+        Brief with no Proposals and some found flight would make one if a
+        single cabin's Points Limit bent past its Stretch, ask in the thread
+        to go up to the fewest points per seat that would do it. Only one
+        question waits at a time, and a cabin the Planner said no to is never
+        asked about again at that many points or more. Briefs without a
+        thread (added by the admin tool) are never asked."""
+        try:
+            thread = self._storage.thread(brief_id)
+        except KeyError:
+            return
+        asked = self._storage.stretch_questions(brief_id)
+        if any(q.answer is None for q in asked):
+            return
+        refused: dict[Cabin, int] = {}
+        for q in asked:
+            if q.answer == StretchAnswer.NO:
+                refused[q.cabin] = min(refused.get(q.cabin, q.points_per_seat), q.points_per_seat)
+        bend = past_a_stretch(brief, seats, partners, self._today(), refused)
+        if bend is None:
+            return
+        limit = brief.points_limits[bend.cabin]
+        self._storage.save_stretch_question(
+            brief_id,
+            StretchQuestion(
+                number=len(asked) + 1,
+                cabin=bend.cabin,
+                points_per_seat=bend.points_per_seat,
+                limit_points=limit.points,
+                limit_stretch=limit.stretch,
+                flight=bend.proposal.flight_line,
+                asked_at=self._clock.now(),
+                thread_position=len(thread.messages),
+            ),
+        )
+
+    def _current_seats(self, brief_id: str, brief: Brief) -> list[AwardSeat]:
+        """What each of the Brief's searches last found, together, in a fixed
+        order. A flight more than one search found is taken from the latest.
+
+        Only seats leaving between today (UTC) and the Brief's last day, and
+        not before "leave no earlier than", count. A search whose whole date
+        range falls outside those days is forgotten, so its seats don't
+        linger once the flights have left or the Brief's dates move."""
+        first = max(self._today(), brief.leave_no_earlier_than)
+        last = _last_day(brief)
+        seats: dict[tuple, AwardSeat] = {}
+        newest_first = sorted(
+            self._storage.found_seats(brief_id), key=lambda f: f.at, reverse=True
+        )
+        for found in newest_first:
+            if found.search.last_date < first or found.search.first_date > last:
+                self._storage.drop_found_seats(brief_id, found.search)
+                continue
+            from_this_search: dict[tuple, AwardSeat] = {}
+            for seat in found.seats:
+                key = _flight_seat(seat)
+                if key not in seats and first <= seat.departs_on <= last:
+                    from_this_search[key] = seat
+            seats |= from_this_search
+        return sorted(seats.values(), key=_flight_seat)
+
+    def _positioning(
+        self,
+        brief_id: str,
+        brief: Brief,
+        built: BuiltProposals,
+        partners: TransferPartnerList,
+    ) -> tuple[dict[int, tuple[PositioningPart, ...]], bool]:
+        """Positioning for each Proposal that made the list and needs it, and
+        whether it is complete: the model answered, no price lookup failed
+        and no award Positioning search was skipped or failed. The model
+        chooses what to price, once per build; if the call fails, each end is
+        flown on the award flight's day."""
+        needing = [
+            (i, p) for i, p in enumerate(built.proposals) if needs_positioning(brief, p)
+        ]
+        if not needing:
+            return {}, True
+        proposals = [p for _, p in needing]
+        complete = True
+        try:
+            picks = choose_positioning(self._model, brief, proposals)
+        except ModelError as e:
+            logger.warning("Positioning picks for Brief %s: %s", brief_id, e)
+            picks = [default_picks(brief, p) for p in proposals]
+            complete = False
+        prices = _FailureNoting(self._positioning_prices)
+        award_searches_made = []
+
+        def award_flights(origin: str, destination: str, day: date) -> list[AwardSeat]:
+            seats = self._award_flights(brief_id, brief, origin, destination, day)
+            award_searches_made.append(seats is not None)
+            return seats or []
+
+        pricer = PositioningPricer(
+            brief,
+            SavedPrices(prices, self._storage, self._clock),
+            award_flights,
+            partners,
+        )
+        parts = {
+            i: pricer.parts(proposal, pick)
+            for (i, proposal), pick in zip(needing, picks)
+        }
+        complete = complete and not prices.failed and all(award_searches_made)
+        return parts, complete
+
+    def _award_flights(
+        self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
+    ) -> list[AwardSeat] | None:
+        """Award seats for a Positioning flight, if the Brief's share of
+        today's calls allows. The call is recorded like any other search.
+        None if it was skipped for the budget or the call failed."""
+        if not self._calls_left(brief_id):
+            return None
+        return self._search_and_record(
+            brief_id, _one_day(brief, origin, destination, day), self._clock.now()
+        )
+
+    def _calls_left(self, brief_id: str) -> bool:
+        """Whether the Brief's share of today's calls, and the day's total,
+        allow one more call."""
+        share = self.call_share(brief_id)
+        return (
+            share.used_today < share.calls_a_day
+            and len(self._calls_today()) < DAILY_CALLS
+        )
+
+    def _search_and_record(
+        self, brief_id: str, search: AwardSearch, at: datetime
+    ) -> list[AwardSeat] | None:
+        """One call to the award source, recorded at `at` with its outcome.
+        None if the call failed. A caller that keeps the seats keeps them at
+        the same `at`, so the record and the seats match."""
+        try:
+            seats = self._award_source.search(search)
+        except AwardSourceError:
+            self._storage.record_search(
+                SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
+            )
+            return None
+        self._storage.record_search(
+            SearchRecord(
+                brief_id,
+                search,
+                at,
+                outcome=Outcome.SEATS if seats else Outcome.NO_SEATS,
+                seats_found=len(seats),
+            )
+        )
+        return seats
+
+    def open_proposal(self, brief_id: str, proposal_id: str) -> OpenedProposal:
+        """The Planner opened a Proposal: its seats are rechecked with one call
+        if the Brief is running and its share of today's calls allows. The
+        call is recorded and its seats kept like any search's, so the next
+        build uses them. Otherwise, or if the call fails, the Proposal shows
+        the seats last seen and says why. A recheck made in the last 10
+        minutes is reused instead of spending another call.
+        Raises KeyError if the Brief has no such Proposal."""
+        listed = {proposal_id_of(p): p for p in self._storage.proposals(brief_id)}
+        proposal = listed[proposal_id]
+        last_seen = view_of(proposal)
+        brief = self.running_brief(brief_id)
+        if brief is None:
+            return OpenedProposal(last_seen, False, NOT_RECHECKED_ENDED)
+        search = _one_day(brief, proposal.origin, proposal.destination, proposal.departs_on)
+        recent = self._recent_recheck(brief_id, search)
+        if recent is not None:
+            minutes = int((self._clock.now() - recent.at).total_seconds() // 60)
+            fresh = self._fresh(brief, proposal, list(recent.seats), proposal_id)
+            when = "just now" if minutes < 1 else f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+            if fresh is None:
+                return OpenedProposal(last_seen, True, f"Seats rechecked {when}: {GONE}")
+            return OpenedProposal(fresh, True, f"Seats rechecked {when}.")
+        if not self._calls_left(brief_id):
+            share = self.call_share(brief_id)
+            return OpenedProposal(
+                last_seen,
+                False,
+                f"Not rechecked: this Brief has used all {share.calls_a_day:,} of "
+                "its calls today. These are the seats last seen.",
+            )
+        at = self._clock.now()
+        seats = self._search_and_record(brief_id, search, at)
+        if seats is None:
+            return OpenedProposal(last_seen, False, RECHECK_FAILED)
+        if seats:
+            self._storage.save_found_seats(brief_id, FoundSeats(search, at, tuple(seats)))
+        else:
+            self._storage.drop_found_seats(brief_id, search)
+        fresh = self._fresh(brief, proposal, seats, proposal_id)
+        if fresh is None:
+            return OpenedProposal(last_seen, True, f"Seats rechecked just now: {GONE}")
+        return OpenedProposal(
+            fresh, True, "Seats rechecked just now, using 1 of this Brief's calls today."
+        )
+
+    def _recent_recheck(self, brief_id: str, search: AwardSearch) -> FoundSeats | None:
+        """What the same recheck found in the last 10 minutes, if one was made
+        and didn't fail. Found nothing counts, with no seats."""
+        now = self._clock.now()
+        for record in reversed(self.search_record(brief_id, within=RECHECK_REUSE)):
+            if now - record.at >= RECHECK_REUSE:
+                return None
+            if record.search == search and record.outcome != Outcome.FAILED:
+                for found in self._storage.found_seats(brief_id):
+                    if found.search == search and found.at == record.at:
+                        return found
+                return FoundSeats(search, record.at, ())
+        return None
+
+    def _fresh(
+        self, brief: Brief, proposal: Proposal, seats: list[AwardSeat], proposal_id: str
+    ) -> ProposalView | None:
+        """The Proposal rebuilt from rechecked seats, keeping its Positioning,
+        or None if the flight no longer fits every Booking Group."""
+        partners = self._storage.transfer_partners()
+        if partners is None:
+            return None
+        built = build_proposals(brief, seats, partners, self._today())
+        for rebuilt in built.proposals:
+            if proposal_id_of(rebuilt) == proposal_id:
+                again = with_positioning(
+                    brief, BuiltProposals((rebuilt,)), {0: proposal.positioning}
+                )
+                return view_of(again.proposals[0])
+        return None
+
+    def send_alerts(self) -> dict[str, int]:
+        """Email the Planner about each running Brief's Proposals that are new
+        or worth a repeat, and send its weekly summary when one is due.
+        Ended Briefs get neither. Returns how many emails each running Brief got."""
+        sent = {}
+        for brief_id, brief in self._running_briefs():
+            decision = decide_alerts(
+                brief,
+                self._storage.proposals(brief_id),
+                self._storage.alert_history(brief_id),
+                now=self._clock.now(),
+                to=self._planner_email,
+                thread_link=self.thread_link(brief_id),
+            )
+            for email in decision.emails:
+                self._mailer.send(email)
+            # Saved only once sent, so a failed send is decided again next time.
+            history = decision.history
+            self._storage.save_alert_history(brief_id, history)
+            sent[brief_id] = len(decision.emails)
+            for question in self._storage.stretch_questions(brief_id):
+                if question.answer is not None or question.number in history.questions_emailed:
+                    continue
+                self._mailer.send(self._question_email(brief, brief_id, question))
+                history = replace(
+                    history,
+                    questions_emailed=history.questions_emailed | {question.number},
+                )
+                self._storage.save_alert_history(brief_id, history)
+                sent[brief_id] += 1
+        return sent
+
+    def _question_email(
+        self, brief: Brief, brief_id: str, question: StretchQuestion
+    ) -> Email:
+        return Email(
+            to=self._planner_email,
+            subject=f"Travel Scout question: {brief.origin} to {brief.destination}",
+            body=(
+                f"{question.text}\n\n"
+                f"Answer it in the thread: {self.thread_link(brief_id)}"
+                f"#stretch-{question.number}\n"
+            ),
+        )
+
+    def send_test_email(self) -> None:
+        """One email to the Planner, to check that mail gets through."""
+        self._mailer.send(
+            Email(
+                to=self._planner_email,
+                subject="Travel Scout test email",
+                body=(
+                    "This is a test from Travel Scout. If it arrived, alerts and "
+                    "weekly summaries will too.\n\n"
+                    f"Travel Scout: {self._app_url or '(no app URL set yet)'}\n"
+                ),
+            )
+        )
+
+    def thread_link(self, brief_id: str) -> str:
+        """Where the Brief's chat thread is."""
+        return f"{self._app_url}/briefs/{brief_id}"
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():
@@ -179,11 +779,21 @@ class Engine:
     def _calls_today(self) -> list[SearchRecord]:
         """Today's calls, by the UTC date of the clock."""
         today = self._today()
+        midnight = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
         return [
             record
-            for record in self._storage.search_records()
+            for record in self._storage.search_records(since=midnight)
             if record.at.astimezone(timezone.utc).date() == today
         ]
+
+    def running_brief(self, brief_id: str) -> Brief | None:
+        """The version of the Brief that runs, or None if none is approved
+        or the Brief has ended."""
+        return self._storage.brief(brief_id).runnable()
+
+    def running_brief_ids(self) -> list[str]:
+        """The IDs of Briefs with an approved version that haven't ended."""
+        return [brief_id for brief_id, _ in self._running_briefs()]
 
     def _running_briefs(self) -> list[tuple[str, Brief]]:
         """Each Brief with an approved version, paired with its ID."""
@@ -194,11 +804,405 @@ class Engine:
                 running.append((brief_id, brief))
         return running
 
+    # --- The chat thread ----------------------------------------------------
+
+    def start_thread(self, *, owner_id: str, prompt: str) -> str:
+        """The Planner's first message opens a thread. Returns the thread's ID,
+        which becomes its Brief's ID. Nothing runs until a version is approved."""
+        thread_id = self._storage.add_thread(Thread(owner_id=owner_id, messages=()))
+        self.say(thread_id, prompt)
+        return thread_id
+
+    def say(self, thread_id: str, text: str) -> None:
+        """A message from the Planner. The model reads it into values; code
+        asks for whatever required value is still missing, or shows the Brief
+        card once nothing is. A changed Brief is a new version to approve."""
+        thread = self._storage.thread(thread_id).add(self._message(MessageKind.PLANNER, text))
+        ended = self._ended(thread_id, thread)
+        if ended is not None:
+            note = f"This Brief has ended ({ended.value}). Start a new thread for a new Brief."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        paused = self._chat_paused()
+        if paused is not None:
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, paused)))
+            return
+        last = thread.last_question
+        try:
+            reply = self._model.respond(
+                extraction_prompt(thread.draft, last.text if last else None, text, self._today())
+            )
+            values, vague = read_extraction(reply)
+        except ModelError as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
+            note = (
+                "Travel Scout couldn't reach the model just now, so that message "
+                "wasn't read. Please send it again."
+            )
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        except UnreadableReply as e:
+            logger.warning("Reading a message in thread %s: %s", thread_id, e)
+            note = "Travel Scout couldn't read that just now. Please send it again."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        refused: list[str] = []
+        draft = apply_extraction(thread.draft, values, text, vague, notes=refused)
+        changed = draft != thread.draft
+        notes = reach_notes(thread.draft, draft) + refused
+        thread = replace(thread, draft=draft).add(
+            *(self._message(MessageKind.NOTE, note) for note in notes)
+        )
+        asks = with_vague_words(missing(draft), vague)
+        if asks:
+            thread = thread.add(
+                self._message(MessageKind.QUESTION, self._phrase(asks, text), asks=tuple(asks))
+            )
+        elif not changed and thread.card_version is not None:
+            thread = thread.add(
+                self._message(
+                    MessageKind.NOTE,
+                    "Nothing in the Brief changed. Its latest card is above.",
+                )
+            )
+        else:
+            brief = brief_from(draft, thread.owner_id)
+            version = self._store_version(thread_id, thread, brief)
+            thread = replace(thread, card_version=version).add(
+                self._message(
+                    MessageKind.BRIEF_CARD,
+                    f"Here is the Brief, version {version}. "
+                    "Nothing runs until you tap Approve.",
+                    card=BriefCard(version, card_rows(brief)),
+                )
+            )
+        self._storage.save_thread(thread_id, thread)
+
+    def approve_thread(self, thread_id: str, version: int) -> None:
+        """The Planner tapped Approve on a Brief card. Only the latest card can
+        be approved; the Brief's own validation decides whether it runs."""
+        thread = self._storage.thread(thread_id)
+        if self._ended(thread_id, thread) is not None:
+            reply = self._message(MessageKind.NOTE, "This Brief has ended.")
+        elif version != thread.card_version:
+            reply = self._message(
+                MessageKind.NOTE,
+                f"Version {version} isn't the latest card. Approve the latest one.",
+            )
+        else:
+            try:
+                self.approve(thread_id, version)
+            except InvalidBrief as refused:
+                reply = self._message(
+                    MessageKind.NOT_APPROVED,
+                    f"Version {version} can't be approved yet. Tell me what to change.",
+                    version=version,
+                    reasons=tuple(refused.reasons),
+                )
+            else:
+                share = self.call_share(thread_id)
+                reply = self._message(
+                    MessageKind.APPROVED,
+                    f"Version {version} approved. Searches start on the next run, "
+                    f"within this Brief's share of {share.calls_a_day} calls a day.",
+                    version=version,
+                )
+        self._storage.save_thread(thread_id, thread.add(reply))
+
+    def thread(self, thread_id: str) -> ThreadView:
+        """The thread as the Planner sees it, with the Brief's share of the
+        daily call budget. Raises KeyError if there is no such thread."""
+        thread = self._storage.thread(thread_id)
+        history = self._history(thread_id, thread)
+        approved = history.approved_version if history else None
+        ended = history.ended_because if history else None
+        if ended is not None:
+            status = ThreadStatus.ENDED
+        elif approved is not None:
+            status = ThreadStatus.RUNNING
+        elif thread.card_version is not None:
+            status = ThreadStatus.WAITING_FOR_APPROVAL
+        else:
+            status = ThreadStatus.DRAFTING
+        share = self.call_share(thread_id)
+        return ThreadView(
+            thread_id=thread_id,
+            owner_id=thread.owner_id,
+            title=title_of(thread),
+            status=status,
+            messages=self._with_questions(thread_id, thread),
+            approved_version=approved,
+            pending_version=(
+                thread.card_version
+                if ended is None and thread.card_version != approved
+                else None
+            ),
+            calls_a_day=share.calls_a_day,
+            calls_used_today=share.used_today,
+            ended_because=ended.value if ended else None,
+            proposals=tuple(view_of(p) for p in self._storage.proposals(thread_id)),
+        )
+
+    def booked_thread(self, thread_id: str) -> None:
+        """The Planner tapped Booked in the thread."""
+        self._end_thread(thread_id, EndReason.BOOKED, "Booked.")
+
+    def stop_thread(self, thread_id: str) -> None:
+        """The Planner tapped Stop in the thread."""
+        self._end_thread(thread_id, EndReason.STOPPED, "Stopped.")
+
+    def _end_thread(self, thread_id: str, reason: EndReason, said: str) -> None:
+        thread = self._storage.thread(thread_id)
+        if thread.card_version is None:
+            reply = self._message(
+                MessageKind.NOTE,
+                "There's no Brief to end yet. Nothing runs until a Brief is approved.",
+            )
+        elif (ended := self._ended(thread_id, thread)) is not None:
+            reply = self._message(
+                MessageKind.NOTE, f"This Brief has already ended ({ended.value})."
+            )
+        else:
+            self._end(thread_id, reason)
+            reply = self._message(
+                MessageKind.ENDED,
+                f"{said} This Brief has ended: no more searches, Proposals or alerts.",
+            )
+        self._storage.save_thread(thread_id, thread.add(reply))
+
+    def _with_questions(self, thread_id: str, thread: Thread) -> tuple[Message, ...]:
+        """The thread's messages with its Stretch questions placed where they
+        were asked."""
+        messages = list(thread.messages)
+        for question in reversed(self._storage.stretch_questions(thread_id)):
+            messages.insert(
+                question.thread_position,
+                Message(
+                    kind=MessageKind.STRETCH_QUESTION,
+                    text=question.text,
+                    at=question.asked_at,
+                    stretch=question,
+                ),
+            )
+        return tuple(messages)
+
+    def answer_stretch(self, thread_id: str, number: int, *, yes: bool) -> None:
+        """The Planner answered a Stretch question. The answer is recorded on
+        the question and in the thread. Yes is the Planner's approval of that
+        one change: a new version of the running Brief, with the cabin's
+        Stretch raised to cover the points asked about, runs at once. While
+        a newer card waits for approval, Yes is refused with a note and the
+        question stays open, so that card isn't dropped. No changes nothing.
+        Raises KeyError if there is no such question."""
+        thread = self._storage.thread(thread_id)
+        [question] = [
+            q for q in self._storage.stretch_questions(thread_id) if q.number == number
+        ] or [None]
+        if question is None:
+            raise KeyError(number)
+        cabin, points = question.cabin.value, question.points_per_seat
+        if question.answer is not None:
+            note = f"That question was already answered ({question.answer.value})."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        history = self._storage.brief(thread_id)
+        running = history.runnable()
+        if running is None:
+            note = "This Brief has ended, so the question no longer needs an answer."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        pending = thread.card_version
+        if yes and pending is not None and pending != history.approved_version:
+            # A Yes approves a new version made from the running one, which
+            # would leave the newer card behind unapproved and unseen.
+            note = (
+                f"Version {pending} is waiting for your approval, so I can't add "
+                f"the Stretch yet. Approve version {pending} or tell me what to "
+                "change, then answer this question again."
+            )
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
+        answer = StretchAnswer.YES if yes else StretchAnswer.NO
+        self._storage.save_stretch_question(
+            thread_id, replace(question, answer=answer, answered_at=self._clock.now())
+        )
+        if not yes:
+            thread = thread.add(
+                self._message(
+                    MessageKind.PLANNER,
+                    f"No, keep {cabin} within {question.limit_points + question.limit_stretch:,} points per seat.",
+                ),
+                self._message(
+                    MessageKind.NOTE,
+                    "Noted. I'll keep searching within the current limits and won't "
+                    f"ask about {cabin} at {points:,} points or more again.",
+                ),
+            )
+            self._storage.save_thread(thread_id, thread)
+            return
+        limit = running.points_limits[question.cabin]
+        stretch = max(limit.stretch, points - limit.points)
+        changed = replace(
+            running,
+            points_limits={
+                **running.points_limits,
+                question.cabin: PointsLimit(limit.points, stretch=stretch),
+            },
+        )
+        version = history.revise(changed)
+        history.approve(version)
+        self._storage.save_brief(thread_id, history)
+        draft = replace(
+            thread.draft,
+            points_stretches={**thread.draft.points_stretches, question.cabin: stretch},
+        )
+        thread = replace(thread, draft=draft, card_version=version).add(
+            self._message(
+                MessageKind.PLANNER, f"Yes, go up to {points:,} points per seat in {cabin}."
+            ),
+            self._message(
+                MessageKind.APPROVED,
+                f"Version {version} approved: {cabin} may now go up to "
+                f"{limit.points + stretch:,} points per seat (Points Limit "
+                f"{limit.points:,}, Stretch {stretch:,}). Proposals past the "
+                "Points Limit are labeled stretched.",
+                version=version,
+            ),
+        )
+        self._storage.save_thread(thread_id, thread)
+
+    def threads(self, owner_id: str) -> list[ThreadView]:
+        """The Planner's threads, newest first."""
+        views = [self.thread(thread_id) for thread_id in self._storage.thread_ids()]
+        return [view for view in reversed(views) if view.owner_id == owner_id]
+
+    def _chat_paused(self) -> str | None:
+        """Why the model can't read the Planner's messages now, if it can't:
+        at the spend cap, or when the spend can't be read. Only reading
+        messages needs the model; the buttons never do."""
+        still = (
+            "Approve, Booked, Stop and Stretch answers still work, and award "
+            "searches keep running."
+        )
+        try:
+            spent = self._spend_meter.spent_this_month_usd()
+        except SpendMeterError:
+            return (
+                "This month's spend couldn't be read, so I can't read new "
+                f"messages until it can. {still}"
+            )
+        if spent < self._spend_cap_usd:
+            return None
+        return (
+            f"This month's spend has reached the ${self._spend_cap_usd:,.2f} cap, "
+            f"so I can't read new messages until next month. {still}"
+        )
+
+    def _phrase(self, asks, text: str) -> str:
+        """The model words the questions code chose; code's own wording if
+        the call fails."""
+        try:
+            phrased = self._model.respond(question_prompt(asks, text)).strip()
+        except ModelError as e:
+            logger.warning("Wording a question: %s", e)
+            phrased = ""
+        return phrased or default_question(asks)
+
+    def _store_version(self, thread_id: str, thread: Thread, brief: Brief) -> int:
+        """The Brief's version number, adding it as a new version if it differs
+        from the latest. A new version doesn't run until approved."""
+        if thread.card_version is None:
+            self._storage.save_brief(thread_id, BriefHistory(brief))
+            return 1
+        history = self._storage.brief(thread_id)
+        if history.versions[-1] == brief:
+            return len(history.versions)
+        version = history.revise(brief)
+        self._storage.save_brief(thread_id, history)
+        return version
+
+    def _history(self, thread_id: str, thread: Thread) -> BriefHistory | None:
+        if thread.card_version is None:
+            return None
+        return self._storage.brief(thread_id)
+
+    def _ended(self, thread_id: str, thread: Thread) -> EndReason | None:
+        history = self._history(thread_id, thread)
+        return history.ended_because if history else None
+
+    def _message(self, kind: MessageKind, text: str, **extra) -> Message:
+        return Message(kind=kind, text=text, at=self._clock.now(), **extra)
+
     def proposals(self, brief_id: str) -> list[Proposal]:
         """The Brief's current Proposals, as last built."""
         return self._storage.proposals(brief_id)
 
 
+class _FailureNoting:
+    """Positioning prices that note whether any lookup failed."""
+
+    def __init__(self, prices: PositioningPrices) -> None:
+        self._prices = prices
+        self.failed = False
+
+    def _call(self, look_up, *args):
+        try:
+            return look_up(*args)
+        except PositioningPriceError:
+            self.failed = True
+            raise
+
+    def flight_fares(self, origin, destination, on, travelers):
+        return self._call(self._prices.flight_fares, origin, destination, on, travelers)
+
+    def stay(self, airport, check_in, nights, travelers):
+        return self._call(self._prices.stay, airport, check_in, nights, travelers)
+
+    def train_estimate(self, origin, destination):
+        return self._call(self._prices.train_estimate, origin, destination)
+
+
 def _last_day(brief: Brief) -> date:
     """The last UTC day the Brief runs: "arrive by" plus any Stretch on it."""
     return brief.arrive_by + timedelta(days=brief.arrive_by_stretch_days)
+
+
+def _route_search(brief: Brief, today: date) -> AwardSearch:
+    """The Brief's own route, from today or "leave no earlier than",
+    whichever is later, to its last day, in every cabin some Booking Group
+    accepts."""
+    return AwardSearch(
+        origins=brief.origin,
+        destinations=brief.destination,
+        first_date=max(today, brief.leave_no_earlier_than),
+        last_date=_last_day(brief),
+        cabins=frozenset(
+            cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
+        ),
+    )
+
+
+def _one_day(brief: Brief, origin: str, destination: str, day: date) -> AwardSearch:
+    """One route on one day, in every cabin some Booking Group accepts."""
+    return AwardSearch(
+        origins=origin,
+        destinations=destination,
+        first_date=day,
+        last_date=day,
+        cabins=frozenset(
+            cabin for group in brief.booking_groups for cabin in group.acceptable_cabins
+        ),
+    )
+
+
+def _flight_seat(seat: AwardSeat) -> tuple:
+    """Which flight, cabin and program a seat is, whatever search found it."""
+    return (
+        seat.departs_on,
+        seat.origin,
+        seat.destination,
+        seat.departs_at or "",
+        seat.flight_numbers or "",
+        seat.cabin.value,
+        seat.program,
+    )

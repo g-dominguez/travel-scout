@@ -41,8 +41,14 @@ def made_up_seat() -> AwardSeat:
 
 
 class Setup:
-    def __init__(self, now: datetime = NOON, seats=()) -> None:
+    def __init__(
+        self, now: datetime = NOON, seats=(), repeat_interval=timedelta(0)
+    ) -> None:
+        """Most tests here are about the call budget, so by default an
+        identical search may repeat at once (`repeat_interval` 0). Pass None
+        for the Engine's own default."""
         self.clock = FakeClock(now)
+        settings = {} if repeat_interval is None else {"repeat_interval": repeat_interval}
         self.award_source = FakeAwardSource(list(seats))
         self.engine = Engine(
             award_source=self.award_source,
@@ -52,6 +58,9 @@ class Setup:
             clock=self.clock,
             storage=InMemoryStorage(),
             spend_meter=FakeSpendMeter(),
+            planner_email="planner@example.com",
+            app_url="https://travel-scout.example",
+            **settings,
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList(
@@ -97,7 +106,7 @@ def calls_for(setup: Setup, brief) -> int:
     return sum(
         1
         for search in setup.award_source.searches
-        if (search.origin, search.destination) == (brief.origin, brief.destination)
+        if search.route == f"{brief.origin} to {brief.destination}"
     )
 
 
@@ -235,3 +244,63 @@ def test_a_stretch_on_arrive_by_keeps_the_brief_running_until_it_too_has_passed(
 
     assert setup.engine.ended_because(brief_id) == EndReason.ARRIVE_BY_PASSED
     assert len(setup.award_source.searches) == 1
+
+
+def test_without_picks_the_route_search_runs_from_today_to_the_last_day_with_its_stretch():
+    brief = replace(
+        solo_brief(),
+        leave_no_earlier_than=date(2027, 1, 20),
+        arrive_by=date(2027, 3, 6),
+        arrive_by_stretch_days=2,
+    )
+    setup = Setup()  # 1 Feb 2027, after "leave no earlier than"
+    setup.running(brief)
+
+    setup.run(1)
+
+    [search] = setup.award_source.searches
+    assert (search.first_date, search.last_date) == (date(2027, 2, 1), date(2027, 3, 8))
+
+
+def test_seats_gone_from_todays_route_search_are_not_kept_from_yesterdays():
+    brief = replace(solo_brief(), leave_no_earlier_than=date(2027, 1, 20))
+    setup = Setup(seats=[made_up_seat()])
+    brief_id = setup.running(brief)
+    setup.run(1)
+    setup.engine.build_proposals()
+    assert len(setup.engine.proposals(brief_id)) == 1
+
+    setup.clock.advance(timedelta(days=1))
+    setup.award_source.seats_gone()
+    setup.run(1)
+    setup.engine.build_proposals()
+
+    assert setup.engine.proposals(brief_id) == []
+
+
+def test_without_picks_the_route_search_waits_the_repeat_interval_too():
+    setup = Setup(repeat_interval=None)  # the default, 6 hours
+    setup.running(solo_brief())
+
+    for _ in range(180):  # every 2 minutes from noon to 18:00
+        setup.run(1)
+        setup.clock.advance(timedelta(minutes=2))
+    assert len(setup.award_source.searches) == 1
+
+    setup.run(1)  # 18:00
+    assert len(setup.award_source.searches) == 2
+
+
+def test_a_failed_route_search_is_tried_again_on_the_next_run():
+    setup = Setup(repeat_interval=None)
+    setup.running(solo_brief())
+    setup.award_source.failing = True
+    setup.run(1)
+
+    setup.award_source.failing = False
+    setup.clock.advance(timedelta(minutes=2))
+    setup.run(1)
+    setup.clock.advance(timedelta(minutes=2))
+    setup.run(1)
+
+    assert len(setup.award_source.searches) == 2

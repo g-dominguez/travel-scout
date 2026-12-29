@@ -7,3 +7,6 @@ cdk.out/
 .DS_Store
 CLAUDE.local.md
 .pytest_cache/
+web/dist/
+web/public/config.json
+web/*.tsbuildinfo

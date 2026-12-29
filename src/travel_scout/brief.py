@@ -192,6 +192,31 @@ class BriefHistory:
         self._approved: int | None = None
         self._ended_because: EndReason | None = None
 
+    @classmethod
+    def restore(
+        cls,
+        versions: tuple[Brief, ...],
+        approved_version: int | None,
+        ended_because: "EndReason | None",
+    ) -> "BriefHistory":
+        """A history as it was stored. Storage adapters use this; nothing is
+        checked again."""
+        history = cls(versions[0])
+        history._versions = list(versions)
+        history._approved = approved_version
+        history._ended_because = ended_because
+        return history
+
+    @property
+    def versions(self) -> tuple[Brief, ...]:
+        """Every version, oldest first. Version 1 is `versions[0]`."""
+        return tuple(self._versions)
+
+    @property
+    def approved_version(self) -> int | None:
+        """The version that runs once approved, or None if none is yet."""
+        return self._approved
+
     @property
     def ended_because(self) -> EndReason | None:
         """Why the Brief ended, or None while it hasn't."""
