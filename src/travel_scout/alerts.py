@@ -44,6 +44,11 @@ class AlertedFlight:
     cash: Money | None  # taxes and fees for every Traveler; None when unknown
     low_on_seats: bool = False  # as of the last decision, alerted or not
     on_the_list: bool = True  # as of the last decision, alerted or not
+    change: str | None = None  # why the last alert email named it, if it did
+    # Points per seat by Booking Group when alerted, and before that on a
+    # "price dropped". Empty in histories saved before they were kept.
+    points_per_seat: Mapping[str, int] = field(default_factory=dict)
+    was_points_per_seat: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -89,11 +94,28 @@ def decide_alerts(
         reason = _reason_to_alert(p, last)
         if reason:
             alerts.append((reason, p))
-            flights[key] = AlertedFlight(p.points, p.cash, _low_on_seats(p))
+            flights[key] = AlertedFlight(
+                p.points,
+                p.cash,
+                _low_on_seats(p),
+                change=reason,
+                points_per_seat=_points_per_seat(p),
+                was_points_per_seat=(
+                    last.points_per_seat if last and reason == "price dropped" else {}
+                ),
+            )
         elif last is not None:
             flights[key] = replace(
                 last, low_on_seats=_low_on_seats(p), on_the_list=True
             )
+    if alerts:
+        # The labels the tab shows are this email's: a flight it leaves out
+        # loses the label an earlier email gave it.
+        named = {flight_key(p) for _, p in alerts}
+        flights = {
+            key: flight if key in named else replace(flight, change=None)
+            for key, flight in flights.items()
+        }
     route = f"{brief.origin} to {brief.destination}"
     emails = []
     if alerts:
@@ -152,6 +174,10 @@ def _reason_to_alert(proposal: Proposal, last: AlertedFlight | None) -> str | No
     if _low_on_seats(proposal) and not last.low_on_seats:
         return "seats running low"
     return None
+
+
+def _points_per_seat(proposal: Proposal) -> dict[str, int]:
+    return {c.booking_group: c.points_per_seat for c in proposal.choices}
 
 
 def _low_on_seats(proposal: Proposal) -> bool:

@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from travel_scout.alerts import decide_alerts
+from travel_scout.proposal_days import group_by_day
 from travel_scout.brief import (
     Brief,
     BriefHistory,
@@ -954,6 +955,7 @@ class Engine:
         else:
             status = ThreadStatus.DRAFTING
         share = self.call_share(thread_id)
+        proposals = self._storage.proposals(thread_id)
         return ThreadView(
             thread_id=thread_id,
             owner_id=thread.owner_id,
@@ -969,7 +971,8 @@ class Engine:
             calls_a_day=share.calls_a_day,
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
-            proposals=tuple(view_of(p) for p in self._storage.proposals(thread_id)),
+            proposals=tuple(view_of(p) for p in proposals),
+            days=group_by_day(proposals, self._storage.alert_history(thread_id)),
         )
 
     def booked_thread(self, thread_id: str) -> None:

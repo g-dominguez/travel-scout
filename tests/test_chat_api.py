@@ -184,3 +184,20 @@ def test_booked_and_stop_end_the_brief_through_the_api():
     assert (status, thread["ended_because"]) == (200, "booked")
     status, thread = call(stopped.engine, "POST /briefs/{briefId}/stop", brief_id=stopped.thread_id)
     assert (status, thread["ended_because"]) == (200, "stopped")
+
+
+def test_the_thread_carries_its_proposals_grouped_by_day_and_hub_with_alert_labels():
+    from test_chat_proposals import World
+
+    world = World()
+    world.a_round()
+    world.engine.send_alerts()
+
+    _, thread = call(world.engine, "GET /briefs/{briefId}", brief_id=world.thread_id)
+
+    [proposal] = thread["proposals"]
+    [day] = thread["days"]
+    [hub] = day["hubs"]
+    [line] = hub["lines"]
+    assert line["proposal_id"] == proposal["proposal_id"]
+    assert line["change"] == "New"

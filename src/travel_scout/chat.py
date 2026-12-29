@@ -34,6 +34,7 @@ from travel_scout.brief import (
 )
 from travel_scout.codec import encode
 from travel_scout.proposal import ProposalView
+from travel_scout.proposal_days import DayView
 
 logger = logging.getLogger(__name__)
 
@@ -738,6 +739,7 @@ class ThreadView:
     calls_used_today: int
     ended_because: str | None = None
     proposals: tuple[ProposalView, ...] = ()  # the Brief's current list, best first
+    days: tuple[DayView, ...] = ()  # the same Proposals by day, then hub
 
 
 def title_of(thread: Thread) -> str:
