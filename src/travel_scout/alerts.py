@@ -1,65 +1,34 @@
 """The alert decider: which emails go out, from the current Proposals and the
 alert history. Plain code, no model, no sending."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
+from travel_scout.alert_email import alert_subject, grouped_text
+from travel_scout.alert_history import (
+    AlertedFlight,
+    AlertHistory,
+    FlightKey,
+    flight_key,
+    old_flight_key,
+)
 from travel_scout.brief import Brief
-from travel_scout.money import Money
 from travel_scout.ports import Email
-from travel_scout.proposal import Proposal, unnumbered_flight
+from travel_scout.proposal import Proposal
+from travel_scout.proposal_days import group_by_day
 
 SUMMARY_EVERY = timedelta(days=7)
 
-FlightKey = tuple[str, str, date, str | None, str | None]
-
-
-def flight_key(proposal: Proposal) -> FlightKey:
-    """What makes two Proposals the same flight. Without flight numbers, the
-    program and airlines take their place, as the builder keeps such
-    flights apart by them."""
-    p = proposal
-    flight = p.flight_numbers
-    if not flight:
-        programs, airlines = unnumbered_flight(p)
-        flight = f"no flight numbers: {programs}, airlines {airlines or 'not given'}"
-    return (p.origin, p.destination, p.departs_on, flight, p.departs_at)
-
-
-def _old_flight_key(proposal: Proposal) -> FlightKey | None:
-    """The key a flight without numbers had before the program and airlines
-    were in it, as alert histories stored then hold it."""
-    p = proposal
-    if p.flight_numbers:
-        return None
-    return (p.origin, p.destination, p.departs_on, p.flight_numbers, p.departs_at)
-
-
-@dataclass(frozen=True)
-class AlertedFlight:
-    """A flight as it stood when it was last alerted."""
-
-    points: int
-    cash: Money | None  # taxes and fees for every Traveler; None when unknown
-    low_on_seats: bool = False  # as of the last decision, alerted or not
-    on_the_list: bool = True  # as of the last decision, alerted or not
-    change: str | None = None  # why the last alert email named it, if it did
-    # Points per seat by Booking Group when alerted, and before that on a
-    # "price dropped". Empty in histories saved before they were kept.
-    points_per_seat: Mapping[str, int] = field(default_factory=dict)
-    was_points_per_seat: Mapping[str, int] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class AlertHistory:
-    """What a Brief has been alerted about so far."""
-
-    flights: Mapping[FlightKey, AlertedFlight] = field(default_factory=dict)
-    started: datetime | None = None  # the first decision, UTC
-    last_summary: datetime | None = None
-    alerts_since_summary: int = 0  # Proposals alerted since the last summary
-    questions_emailed: frozenset[int] = frozenset()  # Stretch question numbers
+# Kept importable from here, where they lived first.
+__all__ = [
+    "AlertDecision",
+    "AlertHistory",
+    "AlertedFlight",
+    "FlightKey",
+    "decide_alerts",
+    "flight_key",
+]
 
 
 @dataclass(frozen=True)
@@ -86,7 +55,7 @@ def decide_alerts(
     for p in proposals:
         key = flight_key(p)
         last = history.flights.get(key)
-        old_key = _old_flight_key(p)
+        old_key = old_flight_key(p)
         if last is None and old_key in history.flights and old_key in flights:
             # Moved to the new key once; another program's flight that
             # shared the old key is then new.
@@ -120,10 +89,11 @@ def decide_alerts(
     route = f"{brief.origin} to {brief.destination}"
     emails = []
     if alerts:
-        body = "\n\n".join(
-            [_alert_text(reason, p) for reason, p in alerts] + [thread_link]
+        days = group_by_day(proposals, replace(history, flights=flights))
+        body = "\n\n".join([grouped_text(days, thread_link), thread_link])
+        emails.append(
+            Email(to=to, subject=alert_subject(len(alerts), route, days), body=body)
         )
-        emails.append(Email(to=to, subject=f"Travel Scout alert: {route}", body=body))
     started = history.started or now
     alerted = history.alerts_since_summary + len(alerts)
     last_summary = history.last_summary
@@ -156,13 +126,12 @@ def _summary_text(
         news = "Nothing new this week."
     else:
         news = f"{alerted} Proposal{'s' if alerted != 1 else ''} alerted this week."
-    if proposals:
-        on_the_list = f"{len(proposals)} on the list now, best first:"
-        listed = [_proposal_text(p) for p in proposals]
+    if not proposals:
+        listed = "No Proposals on the list now. The Brief is still running."
     else:
-        on_the_list = "No Proposals on the list now. The Brief is still running."
-        listed = []
-    return "\n\n".join([news, on_the_list, *listed, thread_link])
+        # No change labels: they'd be an older alert's.
+        listed = grouped_text(group_by_day(proposals, AlertHistory()), thread_link)
+    return f"{news}\n\n{listed}\n\n{thread_link}"
 
 
 def _reason_to_alert(proposal: Proposal, last: AlertedFlight | None) -> str | None:
@@ -189,29 +158,6 @@ def _low_on_seats(proposal: Proposal) -> bool:
         count.left is not None and count.left < count.needed + 1
         for count in proposal.seats
     )
-
-
-def _alert_text(reason: str, proposal: Proposal) -> str:
-    return f"{reason}: {_proposal_text(proposal)}"
-
-
-def _proposal_text(proposal: Proposal) -> str:
-    labels = f"({', '.join(proposal.labels)}) " if proposal.labels else ""
-    lines = [f"{labels}{proposal.flight_line}", f"  {_price(proposal)}"]
-    lines += [f"  {count.text}" for count in proposal.seats]
-    return "\n".join(lines)
-
-
-def _price(proposal: Proposal) -> str:
-    """E.g. "390,000 points and $600.00 taxes and fees for everyone"."""
-    cash = proposal.cash
-    if cash is None:
-        taxes = "taxes and fees not known"
-    elif cash.currency == "USD":
-        taxes = f"${cash.amount:,.2f} taxes and fees"
-    else:
-        taxes = f"{cash.amount:,.2f} {cash.currency} taxes and fees"
-    return f"{proposal.points:,} points and {taxes} for everyone"
 
 
 def _price_dropped(proposal: Proposal, last: AlertedFlight) -> bool:
