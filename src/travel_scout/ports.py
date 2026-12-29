@@ -219,6 +219,7 @@ class SearchRecord:
     at: datetime  # when the call was made, UTC
     outcome: Outcome
     seats_found: int = 0
+    for_positioning: bool = False  # a connecting leg's award lookup
 
 
 # --- Found seats ------------------------------------------------------------

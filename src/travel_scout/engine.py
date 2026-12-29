@@ -109,6 +109,14 @@ has was made within this time, the Brief makes no call that run and the rest
 of its share goes unused. Only calls that got an answer (seats or no seats)
 count: a failed call is tried again on the next run."""
 
+LEG_LOOKUPS_KEPT = timedelta(hours=6)
+"""How long a connecting leg's award lookup (route, day, cabins) is reused,
+within a build and across builds, before it is searched again."""
+
+LEG_CALLS_A_DAY = 150
+"""The most of the day's calls connecting-leg award lookups may use, so the
+long-haul searches always keep the rest. Past it a leg is priced in cash."""
+
 RECHECK_REUSE = timedelta(minutes=10)
 """A Proposal opened again this soon after a recheck spends no new call."""
 
@@ -156,12 +164,15 @@ class Engine:
         app_url: str,
         spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
         repeat_interval: timedelta = REPEAT_INTERVAL,
+        leg_calls_a_day: int = LEG_CALLS_A_DAY,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
         chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
         `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`).
         `repeat_interval` is the least time between identical searches (see
-        `REPEAT_INTERVAL`)."""
+        `REPEAT_INTERVAL`). `leg_calls_a_day` caps connecting-leg award
+        lookups (see `LEG_CALLS_A_DAY`)."""
+        self._leg_calls_a_day = leg_calls_a_day
         self._award_source = award_source
         self._positioning_prices = positioning_prices
         self._model = model
@@ -586,14 +597,24 @@ class Engine:
     def _award_flights(
         self, brief_id: str, brief: Brief, origin: str, destination: str, day: date
     ) -> list[AwardSeat] | None:
-        """Award seats for a Positioning flight, if the Brief's share of
-        today's calls allows. The call is recorded like any other search.
-        None if it was skipped for the budget or the call failed."""
-        if not self._calls_left(brief_id):
+        """Award seats for a Positioning flight. A lookup saved in the last
+        6 hours is reused; otherwise one call is made if the Brief's share of
+        today's calls allows, recorded like any other search, and its answer
+        saved. None if it was skipped for the budget or the call failed."""
+        search = _one_day(brief, origin, destination, day)
+        key = ("award_flights", origin, destination, day.isoformat(),
+               *sorted(cabin.value for cabin in search.cabins))
+        now = self._clock.now()
+        saved = self._storage.positioning_price(key)
+        if saved is not None and now - saved[1] < LEG_LOOKUPS_KEPT:
+            return list(saved[0])
+        leg_calls_today = sum(1 for r in self._calls_today() if r.for_positioning)
+        if leg_calls_today >= self._leg_calls_a_day or not self._calls_left(brief_id):
             return None
-        return self._search_and_record(
-            brief_id, _one_day(brief, origin, destination, day), self._clock.now()
-        )
+        seats = self._search_and_record(brief_id, search, now, for_positioning=True)
+        if seats is not None:
+            self._storage.save_positioning_price(key, seats, now)
+        return seats
 
     def _calls_left(self, brief_id: str) -> bool:
         """Whether the Brief's share of today's calls, and the day's total,
@@ -605,7 +626,11 @@ class Engine:
         )
 
     def _search_and_record(
-        self, brief_id: str, search: AwardSearch, at: datetime
+        self,
+        brief_id: str,
+        search: AwardSearch,
+        at: datetime,
+        for_positioning: bool = False,
     ) -> list[AwardSeat] | None:
         """One call to the award source, recorded at `at` with its outcome.
         None if the call failed. A caller that keeps the seats keeps them at
@@ -614,7 +639,10 @@ class Engine:
             seats = self._award_source.search(search)
         except AwardSourceError:
             self._storage.record_search(
-                SearchRecord(brief_id, search, at, outcome=Outcome.FAILED)
+                SearchRecord(
+                    brief_id, search, at, outcome=Outcome.FAILED,
+                    for_positioning=for_positioning,
+                )
             )
             return None
         self._storage.record_search(
@@ -624,6 +652,7 @@ class Engine:
                 at,
                 outcome=Outcome.SEATS if seats else Outcome.NO_SEATS,
                 seats_found=len(seats),
+                for_positioning=for_positioning,
             )
         )
         return seats
