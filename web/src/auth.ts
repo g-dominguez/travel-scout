@@ -40,7 +40,8 @@ export async function signIn(): Promise<never> {
   const pending: Pending = {
     verifier,
     state: randomText(16),
-    returnTo: window.location.pathname,
+    // The whole link, so a deep link (?day=&hub=, #stretch-N) survives sign-in.
+    returnTo: window.location.pathname + window.location.search + window.location.hash,
   };
   sessionStorage.setItem(PENDING, JSON.stringify(pending));
   const query = new URLSearchParams({

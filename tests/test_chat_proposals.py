@@ -560,3 +560,44 @@ def test_at_the_cap_a_card_can_still_be_approved():
     world.engine.approve_thread(world.thread_id, version=2)
 
     assert world.thread().approved_version == 2
+
+
+def test_an_alert_email_also_says_in_the_thread_how_many_proposals_are_new():
+    world = World()
+    world.a_round()
+
+    world.engine.send_alerts()
+
+    last = world.thread().messages[-1]
+    assert last.kind == MessageKind.PROPOSALS
+    assert last.text == "1 new Proposal."
+
+
+def test_the_thread_message_counts_each_kind_of_change_the_email_named():
+    world = World()
+    world.a_round()
+    world.engine.send_alerts()
+
+    world.award_source.seats_back(
+        [
+            made_up_seat(points_per_seat=80_000),
+            made_up_seat(flight_numbers="XX300", points_per_seat=88_000),
+        ]
+    )
+    world.a_round()
+    world.engine.send_alerts()
+
+    last = world.thread().messages[-1]
+    assert last.kind == MessageKind.PROPOSALS
+    assert last.text == "1 new Proposal and 1 price drop."
+
+
+def test_no_alert_email_means_no_new_thread_message():
+    world = World()
+    world.a_round()
+    world.engine.send_alerts()
+    count = len(world.thread().messages)
+
+    world.engine.send_alerts()
+
+    assert len(world.thread().messages) == count

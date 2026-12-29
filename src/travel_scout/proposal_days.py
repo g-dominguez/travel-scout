@@ -68,6 +68,7 @@ class HubView:
 
     city: str
     airports: tuple[str, ...]
+    minutes_from_nice: int | None  # from HUB_CITIES; None for a city it doesn't know
     getting_there: tuple[PositioningStep, ...]  # for the top line; () if none
     cost_per_person: Money | None  # getting_there's total; None if any is unknown
     best: tuple[CabinBest, ...]  # lowest points per seat in each cabin, best cabin first
@@ -165,6 +166,7 @@ def _hub(city: str, proposals: list[Proposal], history: AlertHistory) -> HubView
     return HubView(
         city=city,
         airports=tuple(sorted({p.origin for p in proposals})),
+        minutes_from_nice=_MINUTES_FROM_NICE.get(city),
         getting_there=steps,
         cost_per_person=_total([s.cost_per_person for s in steps]),
         best=_best(proposals),

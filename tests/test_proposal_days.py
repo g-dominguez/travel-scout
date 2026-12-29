@@ -126,6 +126,22 @@ def test_a_hub_missing_from_the_travel_time_table_sorts_last_in_its_tier():
     ) == ["Milan", "QQQ", "Nice"]
 
 
+def test_a_hub_carries_its_travel_time_from_nice_from_the_fixed_table():
+    # Made-up flights; Zurich is 75 minutes and Nice 0 in the table. "QQQ"
+    # is a made-up airport the table doesn't know.
+    [day] = days(
+        proposal(origin="ZRH", flight="XX500"),
+        proposal(origin="NCE", flight="XX100"),
+        proposal(origin="QQQ", flight="XX900"),
+    )
+
+    assert [(h.city, h.minutes_from_nice) for h in day.hubs] == [
+        ("Nice", 0),
+        ("Zurich", 75),
+        ("QQQ", None),
+    ]
+
+
 def choice(group, cabin, points, seats=2, program="aeroplan", taxes="80"):
     return GroupChoice(
         booking_group=group,
