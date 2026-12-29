@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
-from travel_scout.alert_email import alert_subject, grouped_text
+from travel_scout.alert_email import alert_subject, alert_text, grouped_text
 from travel_scout.alert_history import (
     AlertedFlight,
     AlertHistory,
@@ -90,7 +90,7 @@ def decide_alerts(
     emails = []
     if alerts:
         days = group_by_day(proposals, replace(history, flights=flights))
-        body = "\n\n".join([grouped_text(days, thread_link), thread_link])
+        body = "\n\n".join([alert_text(days, thread_link), thread_link])
         emails.append(
             Email(to=to, subject=alert_subject(len(alerts), route, days), body=body)
         )

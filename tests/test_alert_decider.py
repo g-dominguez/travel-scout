@@ -21,6 +21,7 @@ from briefs import europe_brief
 PE, Y = Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY
 PLANNER = "planner@example.com"
 THREAD = "https://travel-scout.example/briefs/brief-1"
+RULE = "━" * 20  # above and below each day heading
 MONDAY = datetime(2027, 2, 1, 12, tzinfo=UTC)
 
 
@@ -103,8 +104,8 @@ def test_a_flight_already_alerted_is_alerted_again_when_its_points_drop():
     second = decide([proposal(points=50_000)], first.history)
 
     [email] = second.emails
-    assert "10:00 XX100 to LAX · Price dropped" in email.body
-    assert "PE 50k + $100 per seat (was 55k)" in email.body
+    assert "10:00  XX100 to LAX  ▼ WAS 55k\n" in email.body
+    assert "   PE 50k + $100 · all 6 seats\n" in email.body
 
 
 def test_a_flight_is_alerted_again_when_its_taxes_drop_and_its_points_do_not_rise():
@@ -113,8 +114,8 @@ def test_a_flight_is_alerted_again_when_its_taxes_drop_and_its_points_do_not_ris
     second = decide([proposal(taxes="80")], first.history)
 
     [email] = second.emails
-    assert "XX100 to LAX · Price dropped" in email.body
-    assert "PE 55k + $80 per seat\n" in email.body
+    assert "XX100 to LAX  ▼ PRICE DROPPED\n" in email.body
+    assert "   PE 55k + $80 · all 6 seats\n" in email.body
 
 
 def test_a_flight_whose_price_rises_is_not_alerted_again():
@@ -134,7 +135,7 @@ def test_a_flight_is_alerted_again_when_its_seats_fall_below_travelers_plus_one(
 
     assert still_a_spare.emails == ()
     [email] = running_low.emails
-    assert "XX100 to LAX · Seats running low" in email.body
+    assert "XX100 to LAX  ⚠ FEW SEATS\n" in email.body
     assert "premium economy, aeroplan: 6 left, need 6" in email.body
 
 
@@ -155,7 +156,7 @@ def test_a_flight_is_alerted_again_when_it_drops_out_of_availability_and_comes_b
 
     assert gone.emails == ()
     [email] = back.emails
-    assert "XX100 to LAX · Back" in email.body
+    assert "XX100 to LAX  ↺ BACK\n" in email.body
 
 
 def test_a_flight_that_stays_on_the_list_is_shown_without_a_label_when_another_is_new():
@@ -164,7 +165,7 @@ def test_a_flight_that_stays_on_the_list_is_shown_without_a_label_when_another_i
     second = decide([proposal(flight="XX100"), proposal(flight="XX300")], first.history)
 
     [email] = second.emails
-    assert "XX300 to LAX · New" in email.body
+    assert "XX300 to LAX  ★ NEW\n" in email.body
     assert "XX100 to LAX\n" in email.body
 
 
@@ -172,8 +173,8 @@ def test_a_stretched_proposal_is_alerted_and_says_it_is_stretched():
     decision = decide([proposal(points=65_000, labels=("stretched",))])
 
     [email] = decision.emails
-    assert "nonstop · aeroplan · same day · stretched" in email.body
-    assert "PE 65k + $100 per seat" in email.body
+    assert "nonstop · Aeroplan · same day · stretched" in email.body
+    assert "   PE 65k + $100 · all 6 seats\n" in email.body
     assert "390,000" not in email.body  # per seat only, never totals
 
 
@@ -227,12 +228,12 @@ def test_flights_without_flight_numbers_on_different_programs_are_each_alerted()
     decision = decide([unnumbered("aeroplan"), unnumbered("flyingblue")])
 
     [email] = decision.emails
-    assert email.body.count("· New") == 2
+    assert email.body.count("★ NEW") == 2
 
     later = decide([unnumbered("aeroplan"), unnumbered("flyingblue", airlines="YY")],
                    decision.history)
     [email] = later.emails
-    assert email.body.count("· New") == 1
+    assert email.body.count("★ NEW") == 1
 
 
 def test_a_flight_without_numbers_alerted_under_the_old_key_is_not_alerted_again():
@@ -274,11 +275,11 @@ def test_the_alert_email_has_a_section_per_day_and_hubs_in_the_tabs_order():
     [email] = decision.emails
     assert in_order(
         email.body,
-        "Leaves Europe Sat, Jul 17",
-        "London", "XX300",
-        "Nice", "XX200",
-        "Leaves Europe Sun, Jul 18",
-        "Nice", "XX100",
+        "━━━━━━━━━━━━━━━━━━━━\nSAT, JUL 17, LEAVING EUROPE\n━━━━━━━━━━━━━━━━━━━━\n",
+        "▸ LONDON\n", "XX300",
+        "▸ NICE\n", "XX200",
+        "━━━━━━━━━━━━━━━━━━━━\nSUN, JUL 18, LEAVING EUROPE\n━━━━━━━━━━━━━━━━━━━━\n",
+        "▸ NICE\n", "XX100",
     )
 
 
@@ -295,7 +296,7 @@ def test_a_hub_shows_its_top_3_lines_and_links_the_rest_to_the_tab():
     assert "XX400" not in email.body
     assert "XX500" not in email.body
     assert (
-        f"+2 more in Paris (2 new): {THREAD}?day=2027-07-18&hub=Paris" in email.body
+        f"   +2 more in Paris (2 new):\n   {THREAD}?day=2027-07-18&hub=Paris" in email.body
     )
 
 
@@ -310,8 +311,8 @@ def test_the_more_link_says_nothing_new_when_only_the_top_3_changed():
                     first.history)
 
     [email] = second.emails
-    assert "XX100 to LAX · New" in email.body
-    assert f"+1 more in Paris: {THREAD}?day=2027-07-18&hub=Paris" in email.body
+    assert "XX100 to LAX  ★ NEW\n" in email.body
+    assert f"   +1 more in Paris:\n   {THREAD}?day=2027-07-18&hub=Paris" in email.body
 
 
 def test_a_hub_header_says_how_to_get_there_from_nice_and_the_cost_per_person():
@@ -326,8 +327,8 @@ def test_a_hub_header_says_how_to_get_there_from_nice_and_the_cost_per_person():
         proposal(flight="XX300", origin="CDG", positioning=to_paris),
     ]).emails
 
-    assert "Paris: flight NCE to CDG, 1 night in CDG · $150 per person\n" in email.body
-    assert "Nice\n" in email.body
+    assert "▸ PARIS\n   flight NCE to CDG, 1 night in CDG, $150/person\n" in email.body
+    assert "▸ NICE\n   leave from home\n" in email.body
 
 
 def test_a_hub_header_says_when_the_price_to_get_there_is_unknown():
@@ -335,7 +336,7 @@ def test_a_hub_header_says_when_the_price_to_get_there_is_unknown():
 
     [email] = decide([proposal(origin="CDG", positioning=by_train)]).emails
 
-    assert "Paris: train NCE to CDG · price unknown\n" in email.body
+    assert "▸ PARIS\n   train NCE to CDG, price unknown\n" in email.body
 
 
 def test_the_alert_subject_says_how_many_changed_the_route_and_the_days():
@@ -376,16 +377,17 @@ def test_the_weekly_summary_is_grouped_like_the_alert_but_without_change_labels(
     assert in_order(
         summary.body,
         "5 Proposals alerted this week.",
-        "Leaves Europe Sat, Jul 17", "Nice", "10:00 XX900 to LAX\n",
-        "Leaves Europe Sun, Jul 18", "Paris", "XX100", "XX200", "XX300",
-        f"+1 more in Paris: {THREAD}?day=2027-07-18&hub=Paris",
+        "SAT, JUL 17, LEAVING EUROPE", "▸ NICE", "10:00  XX900 to LAX\n",
+        "SUN, JUL 18, LEAVING EUROPE", "▸ PARIS", "XX100", "XX200", "XX300",
+        f"   +1 more in Paris:\n   {THREAD}?day=2027-07-18&hub=Paris",
         THREAD,
     )
     assert "XX400" not in summary.body
-    assert "· New" not in summary.body
+    assert "★ NEW" not in summary.body
+    assert "WHAT CHANGED" not in summary.body
 
 
-def test_a_line_with_mixed_cabins_shows_each_booking_groups_cabin_and_points_per_seat():
+def test_a_line_with_mixed_cabins_shows_each_cabins_points_per_seat_and_seats():
     mixed = (
         GroupChoice("Ana & Ben & Cleo & Dev", PE, "aeroplan", 55_000, usd("100"), seats=4),
         GroupChoice("Eli & Fay", Y, "aeroplan", 32_500, None, seats=2),
@@ -395,8 +397,92 @@ def test_a_line_with_mixed_cabins_shows_each_booking_groups_cabin_and_points_per
 
     assert in_order(
         email.body,
-        "10:00 XX100 to LAX · New\n",
-        "Ana & Ben & Cleo & Dev: PE 55k + $100 per seat\n",
-        "Eli & Fay: Eco 32.5k per seat\n",
-        "nonstop · aeroplan · same day",
+        "10:00  XX100 to LAX  ★ NEW\n",
+        "   PE 55k + $100 · 4 seats\n",
+        "   Eco 32.5k · 2 seats\n",
+        "   nonstop · Aeroplan · same day\n",
     )
+
+
+def test_booking_groups_with_the_same_price_share_one_line_with_the_seat_count():
+    same = (
+        GroupChoice("Ana & Ben", PE, "aeroplan", 55_000, usd("100"), seats=2),
+        GroupChoice("Cleo", PE, "aeroplan", 55_000, usd("100"), seats=1),
+        GroupChoice("Dev & Eli & Fay", PE, "aeroplan", 55_000, usd("100"), seats=3),
+    )
+
+    [email] = decide([proposal(choices=same)]).emails
+
+    assert "   PE 55k + $100 · all 6 seats\n" in email.body
+    assert "Cleo" not in email.body
+
+
+def test_a_line_names_the_loyalty_program_the_way_people_say_it():
+    on_flying_blue = (GroupChoice("Ana & Ben", PE, "flyingblue", 55_000, usd("100"), seats=6),)
+
+    [email] = decide([proposal(choices=on_flying_blue)]).emails
+
+    assert "   nonstop · Flying Blue · same day\n" in email.body
+    assert "flyingblue" not in email.body
+
+
+def test_separate_tickets_is_said_once_at_the_top_when_every_proposal_is():
+    tickets = ("separate tickets",)
+
+    [email] = decide([
+        proposal(flight="XX100", labels=tickets),
+        proposal(flight="XX200", origin="CDG", labels=tickets),
+    ]).emails
+
+    assert "Points are per seat; every Proposal is separate tickets.\n" in email.body
+    assert email.body.count("separate tickets") == 1
+
+
+def test_separate_tickets_stays_on_the_line_when_only_some_proposals_are():
+    [email] = decide([
+        proposal(flight="XX100", labels=("separate tickets",)),
+        proposal(flight="XX200", origin="CDG"),
+    ]).emails
+
+    assert "Points are per seat.\n" in email.body
+    assert "   nonstop · Aeroplan · same day · separate tickets\n" in email.body
+
+
+def test_the_alert_opens_with_what_changed_per_day_and_hub_and_each_hubs_best_price():
+    # Made-up flights. Paris's best price (XX100) is unchanged; it still shows.
+    paris_best = proposal(flight="XX100", origin="CDG", points=50_000, on=JUL_17)
+    nice_drop = proposal(flight="XX300", cabin=Y, points=32_000, on=JUL_17, at="09:00")
+    quiet_day = proposal(flight="XX600", cabin=Y, points=35_000, on=JUL_18)
+    first = decide([paris_best, nice_drop, quiet_day])
+
+    second = decide(
+        [
+            paris_best,
+            proposal(flight="XX200", origin="CDG", points=60_000, on=JUL_17, at="12:00"),
+            replace(nice_drop, choices=(replace(nice_drop.choices[0], points_per_seat=30_000),)),
+            proposal(flight="XX500", cabin=Y, points=31_000, on=JUL_17, at="11:00"),
+            quiet_day,
+        ],
+        first.history,
+    )
+
+    [email] = second.emails
+    assert email.body.startswith(
+        "3 changes: 2 new, 1 price drop.\n"
+        "Points are per seat.\n"
+        "Top 3 per city; the rest are in the app.\n"
+        "\n"
+        "WHAT CHANGED\n"
+        "Sat, Jul 17\n"
+        "  Paris: 1 new · best PE 50k\n"
+        "  Nice: 1 new, 1 price drop · best Eco 30k\n"
+        "Sun, Jul 18: nothing changed\n"
+        "\n"
+        f"{RULE}\n"
+    )
+
+
+def test_a_hub_away_from_nice_with_no_way_there_found_says_so():
+    [email] = decide([proposal(origin="CDG")]).emails
+
+    assert "▸ PARIS\n   way there not found\n" in email.body

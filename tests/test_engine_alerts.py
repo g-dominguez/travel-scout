@@ -107,7 +107,7 @@ def test_a_flight_that_sells_out_and_comes_back_is_alerted_again():
     [email] = setup.a_round()
 
     assert sold_out == []
-    assert "· Back" in email.body
+    assert "↺ BACK" in email.body
 
 
 def test_the_engine_sends_a_weekly_summary_when_nothing_is_new():
