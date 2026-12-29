@@ -27,7 +27,7 @@ The most cash you're willing to spend for all Travelers combined, covering award
 _Avoid_: Budget, cash budget
 
 **Stretch**:
-How far a limit in a Brief may bend without asking you, set when the Brief is agreed. A Proposal that uses a Stretch is labeled as stretched. A limit with no Stretch stays fixed. Booking Groups and Acceptable Cabins never bend.
+How far a limit in a Brief may bend without asking you, set when the Brief is agreed. A Proposal that uses a Stretch is labeled as stretched. A limit with no Stretch stays fixed. Booking Groups and Acceptable Cabins never bend. On "arrive by", the Stretch is only days past that date; the days between leaving and arriving are the window itself, never a Stretch.
 _Avoid_: Flex, tolerance, wiggle room
 
 **Transfer Partner**:

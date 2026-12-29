@@ -746,6 +746,51 @@ def test_a_range_is_the_limit_with_a_stretch_up_to_its_top():
     assert (limit.points, limit.stretch) == (60_000, 10_000)
 
 
+def test_the_extraction_prompt_says_extending_the_trip_up_to_arrive_by_is_no_stretch():
+    # Seen live: "to LAX by 7/19 ... On 7/17 our trip is ending ... willing to
+    # extend the trip by up to 2 days" became arrive_by 7/19 with a 2-day
+    # Stretch, so Proposals landing on 7/21 passed. The 2 days were 7/17-7/19.
+    model = FakeModel([PROPOSED_HUBS, "Who's flying?"])
+    engine = make_engine(model)
+
+    engine.start_thread(owner_id="planner-1", prompt=HUBS_MESSAGE)
+
+    prompt = " ".join(model.prompts[0].split())
+    assert "days past arrive_by" in prompt
+    assert (
+        '"to LAX by 7/19; our trip ends 7/17, we can extend it by up to 2 days" '
+        "is leave_no_earlier_than 7/17 and arrive_by 7/19, with no "
+        "arrive_by_stretch_days"
+    ) in prompt
+
+
+def test_the_model_sees_each_stretch_in_the_draft_as_its_top():
+    # Seen live: a Stretch stored as 70,000 on top of 60,000 was shown to the
+    # model as "points_stretches": 70000, so "60k, up to 70k" read as no change.
+    model = FakeModel(
+        [
+            *range_replies(
+                {"field": "points_limit", "cabin": "premium economy", "value": 60000, "quote": "60k-70 per seat"},
+                {"field": "points_stretch_up_to", "cabin": "premium economy", "value": 70000, "quote": "60k-70 per seat"},
+                {"field": "cash_stretch_up_to", "value": 2800, "quote": "up to $2,800"},
+            ),
+            extracted(),
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = premium_range_thread(engine)
+
+    engine.say(thread_id, "No red-eyes please.")
+
+    draft_line = next(
+        line for line in model.prompts[-1].splitlines() if line.startswith("Current draft: ")
+    )
+    draft = json.loads(draft_line.removeprefix("Current draft: "))
+    assert draft["points_stretch_up_to"] == [["premium economy", 70000]]
+    assert draft["cash_stretch_up_to"] == 2800
+    assert "points_stretches" not in draft and "cash_stretch_usd" not in draft
+
+
 def test_the_stretch_top_is_read_after_the_limit_whatever_order_the_model_gives():
     engine = make_engine(
         FakeModel(

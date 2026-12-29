@@ -311,6 +311,13 @@ the Planner's exact words in the new message that give the value.
 - {"field": "origin" | "destination", "value": "IATA airport code"}
 - {"field": "leave_no_earlier_than" | "arrive_by", "value": "YYYY-MM-DD"}
 - {"field": "arrive_by_stretch_days", "value": days}
+  Only days past arrive_by that the Planner says they'd still accept landing
+  ("by the 19th, but the 21st works if we must" is 2). Days between
+  leave_no_earlier_than and arrive_by are never a Stretch: extending the trip
+  or leaving later up to arrive_by is the window itself.
+  "to LAX by 7/19; our trip ends 7/17, we can extend it by up to 2 days" is
+  leave_no_earlier_than 7/17 and arrive_by 7/19, with no arrive_by_stretch_days.
+  "a Stretch of 0 days" is 0.
 - {"field": "points_limit", "cabin": "<cabin>", "value": points per seat}
 - {"field": "points_stretch_up_to", "cabin": "<cabin>", "value": points per seat}
   The most points per seat the Planner would pay with the Stretch: the top of
@@ -344,6 +351,24 @@ the Planner's exact words in the new message that give the value.
   such as "no red-eyes". Give the whole list; it replaces the current one."""
 
 
+def draft_for_model(draft: BriefDraft) -> dict:
+    """The draft as the model reads it: each Stretch as the top it bends to,
+    in the same terms the model is asked to answer in (FIELDS_HELP)."""
+    shown = encode(draft)
+    del shown["points_stretches"], shown["cash_stretch_usd"]
+    shown["points_stretch_up_to"] = [
+        [cabin.value, draft.points_limits[cabin] + stretch]
+        for cabin, stretch in draft.points_stretches.items()
+        if stretch and cabin in draft.points_limits
+    ]
+    shown["cash_stretch_up_to"] = (
+        draft.cash_limit_usd + draft.cash_stretch_usd
+        if draft.cash_stretch_usd and draft.cash_limit_usd is not None
+        else None
+    )
+    return shown
+
+
 def extraction_prompt(
     draft: BriefDraft, last_question: str | None, text: str, today: date
 ) -> str:
@@ -365,7 +390,7 @@ def extraction_prompt(
             FIELDS_HELP,
             "",
             f"Today: {today}",
-            f"Current draft: {json.dumps(encode(draft))}",
+            f"Current draft: {json.dumps(draft_for_model(draft))}",
             f"Travel Scout last asked: {last_question or '(nothing yet)'}",
             f"New message from the Planner: {text}",
             "",
