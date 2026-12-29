@@ -24,20 +24,53 @@ CABIN_SHORT = {
     Cabin.ECONOMY: "Eco",
 }
 
-CHANGE_LABELS = {
-    # what the alert decider calls a change -> what the email says
-    "New": "New",
-    "price dropped": "Price dropped",
-    "back in availability": "Back",
-    "seats running low": "Seats running low",
+PROGRAM_NAMES = {
+    # the award source's name for a Loyalty Program -> the name people use;
+    # one missing here shows as the source names it
+    "aeromexico": "Aeromexico",
+    "aeroplan": "Aeroplan",
+    "alaska": "Alaska",
+    "american": "AAdvantage",
+    "azul": "Azul",
+    "british": "British Airways",
+    "connectmiles": "ConnectMiles",
+    "delta": "Delta",
+    "emirates": "Emirates",
+    "ethiopian": "Ethiopian",
+    "etihad": "Etihad",
+    "eurobonus": "EuroBonus",
+    "finnair": "Finnair",
+    "flyingblue": "Flying Blue",
+    "iberia": "Iberia",
+    "jetblue": "JetBlue",
+    "lifemiles": "LifeMiles",
+    "lufthansa": "Miles & More",
+    "qantas": "Qantas",
+    "qatar": "Qatar",
+    "saudia": "Saudia",
+    "singapore": "KrisFlyer",
+    "smiles": "Smiles",
+    "turkish": "Turkish",
+    "united": "United",
+    "velocity": "Velocity",
+    "virginatlantic": "Virgin Atlantic",
 }
 
-HIDDEN_CHANGES = {
-    # the same changes, counted on the "+N more" link
-    "New": "new",
-    "price dropped": "price dropped",
-    "back in availability": "back",
-    "seats running low": "low on seats",
+CHANGE_TAGS = {
+    # what the alert decider calls a change -> the tag at the end of the line
+    "New": "★ NEW",
+    "price dropped": "▼ PRICE DROPPED",  # "▼ WAS 55k" when the points dropped
+    "back in availability": "↺ BACK",
+    "seats running low": "⚠ FEW SEATS",
+}
+
+CHANGE_COUNTS = {
+    # what the alert decider calls a change -> how it's counted, one and many,
+    # in this order
+    "New": ("new", "new"),
+    "price dropped": ("price drop", "price drops"),
+    "back in availability": ("back", "back"),
+    "seats running low": ("low on seats", "low on seats"),
 }
 
 TOP = 3  # lines shown per hub; the rest are a link to the tab
@@ -60,35 +93,115 @@ def _days(days: Sequence[DayView]) -> str:
     return f"{start}-{last:%b} {last.day}"
 
 
+def alert_text(days: Sequence[DayView], thread_link: str) -> str:
+    """What changed, on top, so the email can be read in one screen; then
+    every day in full."""
+    changes = [line.change for line in _lines(days) if line.change]
+    counted = f"{len(changes)} change{'' if len(changes) == 1 else 's'}: {_count(changes)}."
+    note, leave_out = _note(days)
+    head = "\n".join([counted, note, f"Top {TOP} per city; the rest are in the app."])
+    return "\n\n".join([head, _what_changed(days), *(_day(d, thread_link, leave_out) for d in days)])
+
+
 def grouped_text(days: Sequence[DayView], thread_link: str) -> str:
-    return "\n\n".join(_day(d, thread_link) for d in days)
+    """The weekly summary's: a note on how to read it, then the days."""
+    note, leave_out = _note(days)
+    return "\n\n".join([note, *(_day(d, thread_link, leave_out) for d in days)])
 
 
-def _day(day: DayView, thread_link: str) -> str:
-    heading = f"Leaves Europe {day.day.strftime('%a, %b')} {day.day.day}"
-    return "\n\n".join([heading, *(_hub(day, h, thread_link) for h in day.hubs)])
+SEPARATE_TICKETS = "separate tickets"
 
 
-def _hub(day: DayView, hub: HubView, thread_link: str) -> str:
-    parts = [_hub_header(hub), *(_line(line) for line in hub.lines[:TOP])]
+def _note(days: Sequence[DayView]) -> tuple[str, set[str]]:
+    """A label every Proposal has ("separate tickets") is said once in the
+    note, and left off the lines."""
+    lines = _lines(days)
+    if lines and all(SEPARATE_TICKETS in line.labels for line in lines):
+        return "Points are per seat; every Proposal is separate tickets.", {SEPARATE_TICKETS}
+    return "Points are per seat.", set()
+
+
+def _lines(days: Sequence[DayView]) -> list[LineView]:
+    return [line for d in days for h in d.hubs for line in h.lines]
+
+
+def _what_changed(days: Sequence[DayView]) -> str:
+    """E.g.
+    WHAT CHANGED
+    Sat, Jul 17
+      Paris: 1 new · best PE 50k
+    Sun, Jul 18: nothing changed
+    """
+    parts = ["WHAT CHANGED"]
+    for day in days:
+        name = f"{day.day.strftime('%a, %b')} {day.day.day}"
+        changed = [
+            f"  {hub.city}: {_count([x.change for x in hub.lines if x.change])} · best {_best(hub)}"
+            for hub in day.hubs
+            if any(x.change for x in hub.lines)
+        ]
+        parts.extend([name, *changed] if changed else [f"{name}: nothing changed"])
+    return "\n".join(parts)
+
+
+def _best(hub: HubView) -> str:
+    """The hub's lowest points per seat in its top line's cabin (lines come
+    ranked by the Brief's cabin preference), changed or not."""
+    cabin = hub.lines[0].groups[0].cabin
+    points = min(g.points_per_seat for x in hub.lines for g in x.groups if g.cabin == cabin)
+    return f"{CABIN_SHORT[cabin]} {_points(points)}"
+
+
+def _count(changes: Sequence[str]) -> str:
+    """E.g. "2 new, 1 price drop", in a fixed order."""
+    order = [*CHANGE_COUNTS, *(c for c in dict.fromkeys(changes) if c not in CHANGE_COUNTS)]
+    counted = []
+    for change in order:
+        n = changes.count(change)
+        if n:
+            one, many = CHANGE_COUNTS.get(change, (change, change))
+            counted.append(f"{n} {one if n == 1 else many}")
+    return ", ".join(counted)
+
+
+RULE = "━" * 20
+
+
+def _day(day: DayView, thread_link: str, leave_out: set[str]) -> str:
+    """A ruled, uppercase heading, so a day never looks like a hub."""
+    name = f"{day.day.strftime('%a, %b')} {day.day.day}".upper()
+    heading = f"{RULE}\n{name}, LEAVING EUROPE\n{RULE}"
+    return "\n\n".join([heading, *(_hub(day, h, thread_link, leave_out) for h in day.hubs)])
+
+
+def _hub(day: DayView, hub: HubView, thread_link: str, leave_out: set[str]) -> str:
+    parts = [_hub_header(hub), *(_line(line, leave_out) for line in hub.lines[:TOP])]
     rest = hub.lines[TOP:]
     if rest:
-        parts.append(f"+{len(rest)} more in {hub.city}{_hidden(rest)}: {_tab_link(day, hub, thread_link)}")
+        parts.append(
+            f"   +{len(rest)} more in {hub.city}{_hidden(rest)}:\n"
+            f"   {_tab_link(day, hub, thread_link)}"
+        )
     return "\n\n".join(parts)
 
 
 def _hub_header(hub: HubView) -> str:
-    """E.g. "Paris: flight NCE to CDG, 1 night in CDG · $150 per person". The
-    way there is the top line's; a hub with none is just its name."""
+    """E.g.
+    ▸ PARIS
+       flight NCE to CDG, 1 night in CDG, $150/person
+    The way there is the top line's. Nice is home; another hub without one
+    had no Positioning found."""
+    name = f"▸ {hub.city.upper()}"
     if not hub.getting_there:
-        return hub.city
+        home = hub.minutes_from_nice == 0
+        return f"{name}\n   {'leave from home' if home else 'way there not found'}"
     how = ", ".join(_step(s) for s in hub.getting_there)
     cost = (
-        f"{_money(hub.cost_per_person)} per person"
+        f"{_money(hub.cost_per_person)}/person"
         if hub.cost_per_person is not None
         else "price unknown"
     )
-    return f"{hub.city}: {how} · {cost}"
+    return f"{name}\n   {how}, {cost}"
 
 
 def _step(step: PositioningStep) -> str:
@@ -100,11 +213,7 @@ def _step(step: PositioningStep) -> str:
 def _hidden(lines: Sequence[LineView]) -> str:
     """E.g. " (2 new, 1 back)" for the changed lines past the top 3."""
     changes = [line.change for line in lines if line.change]
-    counted = [
-        f"{changes.count(change)} {HIDDEN_CHANGES.get(change, change)}"
-        for change in dict.fromkeys(changes)
-    ]
-    return f" ({', '.join(counted)})" if counted else ""
+    return f" ({_count(changes)})" if changes else ""
 
 
 def _tab_link(day: DayView, hub: HubView, thread_link: str) -> str:
@@ -112,33 +221,54 @@ def _tab_link(day: DayView, hub: HubView, thread_link: str) -> str:
     return f"{thread_link}?{urlencode({'day': day.day.isoformat(), 'hub': hub.city})}"
 
 
-def _line(line: LineView) -> str:
+def _line(line: LineView, leave_out: set[str]) -> str:
     """E.g.
-    10:05 XX100 to LAX · New
-    PE 55k + $100 per seat
-    nonstop · aeroplan · same day
+    10:05  XX100 to LAX  ★ NEW
+       PE 55k + $100 · all 6 seats
+       nonstop · aeroplan · same day
     """
-    top = f"{line.departs_at or '--:--'} {line.flight_numbers or 'Flight'} to {line.lands_in}"
+    top = f"{line.departs_at or '--:--'}  {line.flight_numbers or 'Flight'} to {line.lands_in}"
     if line.change:
-        top += f" · {CHANGE_LABELS.get(line.change, line.change)}"
-    mixed = len(line.groups) > 1
-    groups = [
-        (f"{g.booking_group}: " if mixed else "") + _group_price(g) for g in line.groups
-    ]
+        top += f"  {_tag(line)}"
+    groups = _price_lines(line.groups)
     seats = list(line.seats) if line.change == "seats running low" else []
-    programs = ", ".join(dict.fromkeys(g.program for g in line.groups))
-    details = " · ".join([_stops(line), programs, line.timing, *line.labels])
-    return "\n".join([top, *groups, *seats, details])
+    programs = ", ".join(dict.fromkeys(PROGRAM_NAMES.get(g.program, g.program) for g in line.groups))
+    labels = [x for x in line.labels if x not in leave_out]
+    details = " · ".join([_stops(line), programs, line.timing, *labels])
+    return "\n".join([top, *groups, *(f"   {s}" for s in seats), f"   {details}"])
+
+
+def _tag(line: LineView) -> str:
+    if line.change == "price dropped":
+        was = [
+            g.was_points_per_seat
+            for g in line.groups
+            if g.was_points_per_seat is not None and g.was_points_per_seat != g.points_per_seat
+        ]
+        if was:
+            return f"▼ WAS {_points(was[0])}"
+    return CHANGE_TAGS.get(line.change or "", line.change or "")
+
+
+def _price_lines(groups: Sequence[GroupSeats]) -> list[str]:
+    """One line per distinct price, with how many seats pay it, e.g.
+    "   PE 50k + $100 · all 6 seats" or "   Eco 30k · 2 seats". Booking Groups
+    paying the same price share a line."""
+    seats: dict[str, int] = {}
+    for g in groups:
+        price = _group_price(g)
+        seats[price] = seats.get(price, 0) + g.seats
+    if len(seats) == 1:
+        [(price, n)] = seats.items()
+        return [f"   {price} · all {n} seats"]
+    return [f"   {price} · {n} {'seat' if n == 1 else 'seats'}" for price, n in seats.items()]
 
 
 def _group_price(g: GroupSeats) -> str:
-    """E.g. "PE 50k + $100 per seat (was 55k)"."""
+    """E.g. "PE 50k + $100"."""
     text = f"{CABIN_SHORT[g.cabin]} {_points(g.points_per_seat)}"
     if g.taxes_per_seat is not None:
         text += f" + {_money(g.taxes_per_seat)}"
-    text += " per seat"
-    if g.was_points_per_seat is not None and g.was_points_per_seat != g.points_per_seat:
-        text += f" (was {_points(g.was_points_per_seat)})"
     return text
 
 
