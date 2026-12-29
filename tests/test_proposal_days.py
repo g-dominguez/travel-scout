@@ -242,6 +242,47 @@ def test_positioning_after_the_award_flight_is_not_part_of_getting_to_the_hub():
     assert [s.destination for s in day.hubs[0].getting_there] == ["LHR"]
 
 
+def test_a_line_says_where_its_award_flight_lands_and_how_it_goes_on_from_there():
+    # A made-up award flight to JFK, then a separate flight on to LAX with
+    # no price found and one that cost $800 for four Travelers.
+    onward = PositioningPart(
+        kind=PartKind.FLIGHT,
+        origin="JFK",
+        destination="LAX",
+        on=JUL_18,
+        cost=None,
+        labels=("separate tickets",),
+        arrives_at="2027-07-18T21:10:00",
+    )
+    to_jfk = replace(proposal(origin="FRA"), destination="JFK", positioning=(onward,))
+    to_ewr = replace(
+        proposal(origin="FRA", flight="XX300"),
+        destination="EWR",
+        positioning=(replace(onward, origin="EWR", cost=usd("800"), labels=("award",)),),
+    )
+
+    [day] = days(to_jfk, to_ewr)
+
+    ewr, jfk = sorted(day.hubs[0].lines, key=lambda line: line.lands_in)
+    assert ewr.lands_in == "EWR"
+    assert jfk.lands_in == "JFK"
+    [step] = jfk.onward
+    assert (step.kind, step.origin, step.destination) == (PartKind.FLIGHT, "JFK", "LAX")
+    assert step.cost_per_person is None
+    assert step.labels == ("separate tickets",)
+    assert step.arrives_at == "2027-07-18T21:10:00"
+    assert ewr.onward[0].cost_per_person == usd("200")
+    assert ewr.onward[0].labels == ("award",)
+
+
+def test_a_line_whose_award_flight_lands_at_the_destination_has_nothing_onward():
+    [day] = days(proposal(origin="FRA"))
+
+    [line] = day.hubs[0].lines
+    assert line.lands_in == "LAX"
+    assert line.onward == ()
+
+
 def test_a_proposal_with_no_positioning_has_nothing_to_get_there_and_no_cost():
     [day] = days(proposal(origin="NCE"))
 

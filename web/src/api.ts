@@ -69,7 +69,9 @@ export type LineView = {
   departs_at: string | null; // "10:05", local at the hub
   stops: number;
   connections: string[];
-  arrives_at: string | null; // local ISO time at the destination
+  arrives_at: string | null; // local ISO time where the award flight lands
+  lands_in: string; // the airport the award flight lands at
+  onward: PositioningStep[]; // from there to the Brief's destination
   labels: string[];
   change: string | null; // what the last alert email said: "New", "price dropped", ...
   groups: GroupSeats[];
@@ -82,6 +84,8 @@ export type PositioningStep = {
   on: string;
   nights: number;
   cost_per_person: Money | null;
+  labels: string[]; // e.g. "award", "separate tickets", "estimate"
+  arrives_at: string | null;
 };
 export type HubView = {
   city: string;
