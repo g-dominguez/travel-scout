@@ -416,7 +416,13 @@ def test_alert_history_is_empty_until_saved_then_comes_back(client):
     history = AlertHistory(
         flights={
             ("NCE", "LAX", date(2027, 7, 18), "XX100", "2027-07-18T10:00:00"): (
-                AlertedFlight(110_000, Money(Decimal("200.50"), "USD"))
+                AlertedFlight(
+                    110_000,
+                    Money(Decimal("200.50"), "USD"),
+                    change="price dropped",
+                    points_per_seat={"Ana & Ben": 55_000},
+                    was_points_per_seat={"Ana & Ben": 60_000},
+                )
             ),
             ("CDG", "LAX", date(2027, 7, 17), None, None): AlertedFlight(
                 90_000, None, low_on_seats=True, on_the_list=False
