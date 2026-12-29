@@ -189,7 +189,7 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
       <div className="line-top">
         <span className="line-time">{l.departs_at ?? "--:--"}</span>
         <span className="line-flight">
-          {l.flight_numbers ?? "Flight"} · {stopsText(l)}
+          {l.flight_numbers ?? "Flight"} to <strong>{l.lands_in}</strong> · {stopsText(l)}
         </span>
         <ChangeTag change={l.change} />
       </div>
@@ -202,7 +202,7 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
         ))}
       </ul>
       <div className="hint small">
-        {[programs, l.arrives_at && `lands ${landing(l.arrives_at)}`, l.timing]
+        {[programs, l.arrives_at && `lands ${l.lands_in} ${landing(l.arrives_at)}`, l.timing]
           .filter(Boolean)
           .join(" · ")}
         {l.labels.map((label) => (
@@ -211,6 +211,11 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
           </span>
         ))}
       </div>
+      {l.onward.map((step, i) => (
+        <p key={i} className="onward small">
+          then {onwardText(step)}
+        </p>
+      ))}
       {!shown && (
         <button className="open" onClick={open} disabled={busy}>
           {busy ? "Rechecking seats..." : "Open"}
@@ -401,6 +406,18 @@ function stopsText(l: LineView): string {
   if (l.stops === 0) return "nonstop";
   const via = l.connections.length ? ` via ${l.connections.join(", ")}` : "";
   return `${l.stops} ${l.stops === 1 ? "stop" : "stops"}${via}`;
+}
+
+/** E.g. "JFK to LAX flight, Mon, Jul 19 · award · $45/person · lands 21:10". */
+function onwardText(s: PositioningStep): string {
+  return [
+    `${stepText(s)}`,
+    ...s.labels,
+    s.kind === "stay" ? null : s.cost_per_person ? `${money(s.cost_per_person)}/person` : "price unknown",
+    s.arrives_at?.slice(11, 16) && `lands ${s.arrives_at.slice(11, 16)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function stepText(s: PositioningStep): string {

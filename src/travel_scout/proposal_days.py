@@ -37,7 +37,9 @@ class LineView:
     departs_at: str | None  # local time at the hub, e.g. "10:05"
     stops: int
     connections: tuple[str, ...]  # airports where the flight stops, in order
-    arrives_at: str | None  # local ISO time at the destination
+    arrives_at: str | None  # local ISO time where the award flight lands
+    lands_in: str  # the airport the award flight lands at
+    onward: tuple["PositioningStep", ...]  # from there to the Brief's destination; () if none
     labels: tuple[str, ...]  # e.g. "stretched"
     change: str | None  # what the last alert email said: "New", "price dropped", ...
     groups: tuple[GroupSeats, ...]  # one per Booking Group, in the Brief's order
@@ -54,6 +56,8 @@ class PositioningStep:
     on: date
     nights: int  # stays only
     cost_per_person: Money | None  # None when no price was found
+    labels: tuple[str, ...] = ()  # e.g. "award", "separate tickets", "estimate"
+    arrives_at: str | None = None  # local ISO time, flights only, when known
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,11 @@ def _to_hub(proposal: Proposal) -> tuple[PositioningPart, ...]:
     )
 
 
+def _onward(proposal: Proposal) -> tuple[PositioningPart, ...]:
+    """The Positioning after the award flight, from where it lands."""
+    return proposal.positioning[len(_to_hub(proposal)) :]
+
+
 def _travelers(proposal: Proposal) -> int:
     return sum(c.seats for c in proposal.choices)
 
@@ -203,7 +212,14 @@ def _step(part: PositioningPart, travelers: int) -> PositioningStep:
         each = (cost.amount / travelers).quantize(Decimal("0.01"))
         cost = Money(each, cost.currency)
     return PositioningStep(
-        part.kind, part.origin, part.destination, part.on, part.nights, cost
+        part.kind,
+        part.origin,
+        part.destination,
+        part.on,
+        part.nights,
+        cost,
+        labels=part.labels,
+        arrives_at=part.arrives_at,
     )
 
 
@@ -241,6 +257,8 @@ def _line(proposal: Proposal, history: AlertHistory) -> LineView:
         stops=p.stops,
         connections=p.connections,
         arrives_at=p.arrives_at,
+        lands_in=p.destination,
+        onward=tuple(_step(part, _travelers(p)) for part in _onward(p)),
         labels=p.labels,
         change=last.change if last else None,
         groups=tuple(
