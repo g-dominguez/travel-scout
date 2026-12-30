@@ -989,6 +989,7 @@ class Engine:
         share = self.call_share(thread_id)
         proposals = self._storage.proposals(thread_id)
         now = self._clock.now()
+        brief = history.versions[approved - 1] if approved is not None else None
         return ThreadView(
             thread_id=thread_id,
             owner_id=thread.owner_id,
@@ -1005,12 +1006,12 @@ class Engine:
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
             proposals=tuple(view_of(p) for p in proposals),
-            days=group_by_day(proposals, self._storage.alert_history(thread_id), now),
-            picks=(
-                picks_view(proposals, history.versions[approved - 1], now)
-                if approved is not None
-                else NO_PICKS_VIEW
+            days=(
+                group_by_day(proposals, self._storage.alert_history(thread_id), now, brief)
+                if brief is not None
+                else ()
             ),
+            picks=picks_view(proposals, brief, now) if brief is not None else NO_PICKS_VIEW,
         )
 
     def booked_thread(self, thread_id: str) -> None:

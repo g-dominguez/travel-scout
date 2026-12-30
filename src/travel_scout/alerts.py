@@ -90,7 +90,7 @@ def decide_alerts(
     route = f"{brief.origin} to {brief.destination}"
     emails = []
     if alerts:
-        days = group_by_day(proposals, replace(history, flights=flights), now)
+        days = group_by_day(proposals, replace(history, flights=flights), now, brief)
         chosen = picks_view(proposals, brief, now)
         body = "\n\n".join([alert_text(days, chosen, thread_link), thread_link])
         emails.append(
@@ -136,7 +136,7 @@ def _summary_text(
         listed = "No Proposals on the list now. The Brief is still running."
     else:
         # No change labels: they'd be an older alert's.
-        days = group_by_day(proposals, AlertHistory(), now)
+        days = group_by_day(proposals, AlertHistory(), now, brief)
         listed = grouped_text(days, picks_view(proposals, brief, now), thread_link)
     return f"{news}\n\n{listed}\n\n{thread_link}"
 

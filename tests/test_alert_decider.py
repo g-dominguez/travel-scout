@@ -57,7 +57,7 @@ def proposal(
         choices=choices
         or (
             GroupChoice(
-                booking_group="Ana & Ben & Cleo & Dev & Eli & Fay",
+                booking_group="Ana & Ben",  # the Brief's group whose first choice is PE
                 cabin=cabin,
                 program="aeroplan",
                 points_per_seat=points,
@@ -71,9 +71,9 @@ def proposal(
     )
 
 
-def decide(proposals, history=None, now=MONDAY):
+def decide(proposals, history=None, now=MONDAY, brief=None):
     return decide_alerts(
-        europe_brief(),
+        brief or europe_brief(),
         proposals,
         history or AlertHistory(),
         now=now,
@@ -266,7 +266,7 @@ def in_order(text: str, *parts: str) -> bool:
 
 
 def test_the_alert_email_has_a_section_per_day_and_hubs_in_the_tabs_order():
-    # Made-up flights: London offers premium economy, Nice only economy.
+    # Made-up flights: London offers Ana & Ben their first choice (PE), Nice only economy.
     decision = decide([
         proposal(flight="XX100", on=JUL_18),
         proposal(flight="XX200", origin="NCE", cabin=Y, points=30_000, on=JUL_17),
@@ -276,10 +276,10 @@ def test_the_alert_email_has_a_section_per_day_and_hubs_in_the_tabs_order():
     [email] = decision.emails
     assert in_order(
         email.body,
-        "━━━━━━━━━━━━━━━━━━━━\nSAT, JUL 17, LEAVING EUROPE\n━━━━━━━━━━━━━━━━━━━━\n",
+        "━━━━━━━━━━━━━━━━━━━━\nSAT, JUL 17\n━━━━━━━━━━━━━━━━━━━━\n",
         "▸ LONDON\n", "XX300",
         "▸ NICE\n", "XX200",
-        "━━━━━━━━━━━━━━━━━━━━\nSUN, JUL 18, LEAVING EUROPE\n━━━━━━━━━━━━━━━━━━━━\n",
+        "━━━━━━━━━━━━━━━━━━━━\nSUN, JUL 18\n━━━━━━━━━━━━━━━━━━━━\n",
         "▸ NICE\n", "XX100",
     )
 
@@ -378,8 +378,8 @@ def test_the_weekly_summary_is_grouped_like_the_alert_but_without_change_labels(
     assert in_order(
         summary.body,
         "5 Proposals alerted this week.",
-        "SAT, JUL 17, LEAVING EUROPE", "▸ NICE", "10:00  XX900 to LAX\n",
-        "SUN, JUL 18, LEAVING EUROPE", "▸ PARIS", "XX100", "XX200", "XX300",
+        "SAT, JUL 17", "▸ NICE", "10:00  XX900 to LAX\n",
+        "SUN, JUL 18", "▸ PARIS", "XX100", "XX200", "XX300",
         f"   +1 more in Paris:\n   {THREAD}?day=2027-07-18&hub=Paris",
         THREAD,
     )
@@ -490,6 +490,22 @@ def test_a_hub_away_from_nice_with_no_way_there_found_says_so():
     [email] = decide([proposal(origin="CDG")]).emails
 
     assert "▸ PARIS\n   way there not found\n" in email.body
+
+
+def test_an_email_for_a_brief_from_elsewhere_names_no_place_from_another_trip():
+    from_chicago = replace(europe_brief(), origin="ORD", origin_reach=None)
+
+    [email] = decide(
+        [proposal(origin="ORD", flight="XX100"), proposal(origin="JFK", flight="XX200")],
+        brief=from_chicago,
+    ).emails
+
+    assert f"{RULE}\nSUN, JUL 18\n{RULE}\n" in email.body
+    assert "▸ CHICAGO\n   leave from home\n" in email.body
+    assert "▸ NEW YORK\n   way there not found\n" in email.body
+    for place in ("europe", "nice"):
+        assert place not in email.subject.lower()
+        assert place not in email.body.lower()
 
 
 # ---------- the picks and card points (made-up numbers) ----------
@@ -684,5 +700,5 @@ def test_the_weekly_summary_has_the_picks_too():
         "2 Proposals alerted this week.\n",
         "PICKS\nFewest points\n",
         "↕ Least cash: 49,033 more points, saves $600\n",
-        "SUN, JUL 18, LEAVING EUROPE",
+        "SUN, JUL 18",
     )

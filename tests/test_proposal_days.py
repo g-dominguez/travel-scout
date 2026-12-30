@@ -1,5 +1,5 @@
 """Tests at the grouping seam: a Brief's Proposals and its alert history in,
-days, then European hubs, then lines out, in the order the tab and the alert
+days, then hubs, then lines out, in the order the tab and the alert
 email show them. Flights, times and prices are made up."""
 
 from dataclasses import replace
@@ -21,7 +21,7 @@ from travel_scout.proposal_days import group_by_day
 from travel_scout.transfer_partners import TransferPartner
 from travel_scout.trip_cost import CardCost
 
-from briefs import europe_brief
+from briefs import europe_brief, solo_brief
 
 PE, Y = Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY
 JUL_17, JUL_18 = date(2027, 7, 17), date(2027, 7, 18)
@@ -66,8 +66,8 @@ def proposal(
 LOOKING_AT = datetime(2027, 3, 10, 12, 0, tzinfo=UTC)  # when the Planner looks
 
 
-def days(*proposals, history=None, now=LOOKING_AT):
-    return group_by_day(proposals, history or AlertHistory(), now)
+def days(*proposals, history=None, now=LOOKING_AT, brief=None):
+    return group_by_day(proposals, history or AlertHistory(), now, brief or europe_brief())
 
 
 def test_one_proposal_makes_one_day_with_one_hub_and_one_line():
@@ -105,16 +105,85 @@ def hub_order(*proposals) -> list[str]:
     return [hub.city for hub in day.hubs]
 
 
-def test_hubs_with_premium_economy_come_before_economy_only_hubs():
-    assert hub_order(
-        proposal(origin="NCE", cabin=Y, flight="XX100"),
-        proposal(origin="LHR", cabin=PE, flight="XX300"),
-    ) == ["London", "Nice"]
+def test_hubs_come_in_order_of_distance_from_the_briefs_origin():
+    # From Chicago: Atlanta is nearer than New York, New York than Denver.
+    from_chicago = replace(europe_brief(), origin="ORD", origin_reach=None)
+
+    [day] = days(
+        proposal(origin="DEN", flight="XX100"),
+        proposal(origin="JFK", flight="XX200"),
+        proposal(origin="ATL", flight="XX300"),
+        brief=from_chicago,
+    )
+
+    assert [h.city for h in day.hubs] == ["Atlanta", "New York", "Denver"]
 
 
-def test_within_a_tier_nice_comes_first_then_the_shortest_trip_from_nice():
-    # Made-up flights; the order comes from the fixed table: Zurich is a
-    # shorter trip from Nice than London.
+def test_the_hub_with_the_briefs_origin_is_home_and_says_where_the_trip_starts():
+    # From Chicago O'Hare; Midway is the same city, so it is home too.
+    from_chicago = replace(europe_brief(), origin="ORD", origin_reach=None)
+
+    [day] = days(
+        proposal(origin="ATL", flight="XX300"),
+        proposal(origin="MDW", flight="XX100"),
+        brief=from_chicago,
+    )
+
+    assert [(h.city, h.home, h.from_city) for h in day.hubs] == [
+        ("Chicago", True, "Chicago"),
+        ("Atlanta", False, "Chicago"),
+    ]
+
+
+def test_home_comes_before_a_nearer_hub_in_another_city():
+    # From Newark: Teterboro is nearer than JFK, but JFK is New York, home.
+    from_newark = replace(europe_brief(), origin="EWR", origin_reach=None)
+
+    [day] = days(
+        proposal(origin="TEB", flight="XX300"),
+        proposal(origin="JFK", flight="XX100"),
+        brief=from_newark,
+    )
+
+    assert [h.city for h in day.hubs] == ["New York", "Teterboro"]
+
+
+def gus(cabin):
+    """The solo Brief's one Booking Group: Gus, business first."""
+    return (GroupChoice("Gus", cabin, "aeroplan", 70_000, usd("80"), 1),)
+
+
+def test_hubs_with_the_first_choice_cabin_come_before_nearer_hubs_without_it():
+    # Gus wants business. New York is nearer Boston but only has premium economy.
+    assert [
+        h.city
+        for h in days(
+            proposal(origin="JFK", flight="XX100", choices=gus(PE)),
+            proposal(origin="ORD", flight="XX200", choices=gus(Cabin.BUSINESS)),
+            brief=solo_brief(),
+        )[0].hubs
+    ] == ["Chicago", "New York"]
+
+
+def test_an_economy_only_brief_orders_hubs_by_distance_alone():
+    economy_only = replace(
+        solo_brief(),
+        booking_groups=(replace(solo_brief().booking_groups[0], acceptable_cabins=(Y,)),),
+        points_limits={Y: solo_brief().points_limits[Cabin.BUSINESS]},
+    )
+
+    assert [
+        h.city
+        for h in days(
+            proposal(origin="ORD", flight="XX200", choices=gus(Y)),
+            proposal(origin="JFK", flight="XX100", choices=gus(Y)),
+            brief=economy_only,
+        )[0].hubs
+    ] == ["New York", "Chicago"]
+
+
+def test_from_nice_home_comes_first_then_the_nearest_hub():
+    # Made-up flights; Zurich is nearer Nice than London is.
     assert hub_order(
         proposal(origin="LHR", flight="XX300"),
         proposal(origin="ZRH", flight="XX500"),
@@ -122,29 +191,17 @@ def test_within_a_tier_nice_comes_first_then_the_shortest_trip_from_nice():
     ) == ["Nice", "Zurich", "London"]
 
 
-def test_a_hub_missing_from_the_travel_time_table_sorts_last_in_its_tier():
-    # "QQQ" is a made-up airport, so the table has no time for it.
-    assert hub_order(
-        proposal(origin="QQQ", flight="XX900"),
-        proposal(origin="MXP", flight="XX600"),
-        proposal(origin="NCE", cabin=Y, flight="XX100"),
-    ) == ["Milan", "QQQ", "Nice"]
-
-
-def test_a_hub_carries_its_travel_time_from_nice_from_the_fixed_table():
-    # Made-up flights; Zurich is 75 minutes and Nice 0 in the table. "QQQ"
-    # is a made-up airport the table doesn't know.
-    [day] = days(
-        proposal(origin="ZRH", flight="XX500"),
-        proposal(origin="NCE", flight="XX100"),
-        proposal(origin="QQQ", flight="XX900"),
-    )
-
-    assert [(h.city, h.minutes_from_nice) for h in day.hubs] == [
-        ("Nice", 0),
-        ("Zurich", 75),
-        ("QQQ", None),
-    ]
+def test_a_hub_the_airport_table_doesnt_know_sorts_last_in_its_tier():
+    # "QQQ" is a made-up airport, so its distance from Boston isn't known.
+    assert [
+        h.city
+        for h in days(
+            proposal(origin="QQQ", flight="XX900", choices=gus(Cabin.BUSINESS)),
+            proposal(origin="ORD", flight="XX200", choices=gus(Cabin.BUSINESS)),
+            proposal(origin="JFK", flight="XX100", choices=gus(PE)),
+            brief=solo_brief(),
+        )[0].hubs
+    ] == ["Chicago", "QQQ", "New York"]
 
 
 def choice(group, cabin, points, seats=2, program="aeroplan", taxes="80"):

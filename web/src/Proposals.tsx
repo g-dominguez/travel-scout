@@ -1,8 +1,8 @@
 // The Proposals tab: the picks (Fewest points and Least cash, with the trade
 // between them), a sticky row of day chips (the day the award flight
-// leaves Europe), then one row per hub city for that day, in the server's
-// order. A hub opens in place to show how to get there from Nice and its
-// lines. Opening a line rechecks its seats when the Brief's call budget allows
+// leaves), then one row per hub city for that day, in the server's order. A
+// hub opens in place to show how to get there from the Brief's origin and
+// its lines. Opening a line rechecks its seats when the Brief's call budget allows
 // (the server decides and says why not).
 //
 // Deep link: /briefs/{id}?day=YYYY-MM-DD&hub=<city> selects that day and opens
@@ -60,7 +60,7 @@ export function Proposals(props: {
   return (
     <section className="proposals" aria-label="Proposals">
       <Picks threadId={props.threadId} picks={props.picks} onCallsUsed={props.onCallsUsed} />
-      <div className="day-chips" role="tablist" aria-label="Day the flight leaves Europe">
+      <div className="day-chips" role="tablist" aria-label="Day the flight leaves">
         {days.map((d) => {
           const lines = d.hubs.reduce((n, h) => n + h.lines.length, 0);
           const fresh = d.hubs.reduce((n, h) => n + h.new_lines, 0);
@@ -158,9 +158,9 @@ function HubRow(props: {
   const h = props.hub;
   const [all, setAll] = useState(false);
   const shown = all ? h.lines : h.lines.slice(0, TOP_LINES);
-  // The cost per person shows here only, not again in "From Nice" below.
+  // The cost per person shows here only, not again in "From <city>" below.
   const sub = [
-    travelTime(h),
+    h.home && `In ${h.city}`,
     h.getting_there.length > 0 &&
       (h.cost_per_person ? `${money(h.cost_per_person)}/person` : "cost unknown"),
     `${h.lines.length} ${h.lines.length === 1 ? "option" : "options"}`,
@@ -188,7 +188,7 @@ function HubRow(props: {
         <div className="hub-body">
           {h.getting_there.length > 0 && (
             <p className="hint small getting-there">
-              From Nice: {h.getting_there.map(stepText).join(", then ")}
+              From {h.from_city}: {h.getting_there.map(stepText).join(", then ")}
             </p>
           )}
           <ul className="lines">
@@ -457,16 +457,6 @@ function landing(local: string): string {
     timeZone: "UTC",
   });
   return `${day}, ${local.slice(11, 16)}`;
-}
-
-function travelTime(h: HubView): string | null {
-  const total = h.minutes_from_nice;
-  if (total === null) return null;
-  if (total === 0) return "In Nice";
-  const hours = Math.floor(total / 60);
-  const minutes = total % 60;
-  const parts = [hours && `${hours}h`, minutes && `${minutes}m`].filter(Boolean);
-  return `${parts.join(" ")} from Nice`;
 }
 
 function stopsText(l: LineView): string {

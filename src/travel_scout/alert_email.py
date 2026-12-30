@@ -1,5 +1,5 @@
 """The alert email and weekly summary text: Proposals grouped by the day the
-award flight leaves Europe, then by hub city, as the Proposals tab shows them.
+award flight leaves, then by hub city, as the Proposals tab shows them.
 Plain text, short lines, for reading on a phone. Airline points are per seat;
 card points are each Booking Group's for the whole trip, as each group pays
 from its own cards. The picks come first."""
@@ -185,7 +185,7 @@ RULE = "━" * 20
 def _day(day: DayView, thread_link: str, leave_out: set[str]) -> str:
     """A ruled, uppercase heading, so a day never looks like a hub."""
     name = f"{day.day.strftime('%a, %b')} {day.day.day}".upper()
-    heading = f"{RULE}\n{name}, LEAVING EUROPE\n{RULE}"
+    heading = f"{RULE}\n{name}\n{RULE}"
     return "\n\n".join([heading, *(_hub(day, h, thread_link, leave_out) for h in day.hubs)])
 
 
@@ -204,12 +204,11 @@ def _hub_header(hub: HubView) -> str:
     """E.g.
     ▸ PARIS
        flight NCE to CDG, 1 night in CDG, $150/person
-    The way there is the top line's. Nice is home; another hub without one
+    The way there is the top line's. The Brief's origin city is home; another hub without one
     had no Positioning found."""
     name = f"▸ {hub.city.upper()}"
     if not hub.getting_there:
-        home = hub.minutes_from_nice == 0
-        return f"{name}\n   {'leave from home' if home else 'way there not found'}"
+        return f"{name}\n   {'leave from home' if hub.home else 'way there not found'}"
     how = ", ".join(_step(s) for s in hub.getting_there)
     cost = (
         f"{_money(hub.cost_per_person)}/person"
