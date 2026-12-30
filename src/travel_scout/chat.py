@@ -35,6 +35,7 @@ from travel_scout.brief import (
 from travel_scout.codec import encode
 from travel_scout.proposal import ProposalView
 from travel_scout.proposal_days import DayView
+from travel_scout.proposal_picks import NO_PICKS, Picks
 
 logger = logging.getLogger(__name__)
 
@@ -741,6 +742,7 @@ class ThreadView:
     ended_because: str | None = None
     proposals: tuple[ProposalView, ...] = ()  # the Brief's current list, best first
     days: tuple[DayView, ...] = ()  # the same Proposals by day, then hub
+    picks: Picks = NO_PICKS  # Fewest points and Least cash, shown above the list
 
 
 def title_of(thread: Thread) -> str:

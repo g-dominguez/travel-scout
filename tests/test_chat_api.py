@@ -201,3 +201,18 @@ def test_the_thread_carries_its_proposals_grouped_by_day_and_hub_with_alert_labe
     [line] = hub["lines"]
     assert line["proposal_id"] == proposal["proposal_id"]
     assert line["change"] == "New"
+
+
+def test_the_thread_carries_the_picks_with_proposal_ids_to_open_them():
+    from test_chat_proposals import World
+
+    world = World()
+    world.a_round()
+
+    _, thread = call(world.engine, "GET /briefs/{briefId}", brief_id=world.thread_id)
+
+    [proposal] = thread["proposals"]
+    picks = thread["picks"]
+    assert picks["fewest_points"]["proposal_id"] == proposal["proposal_id"]
+    assert picks["least_cash"] is None  # one Proposal wins both
+    assert picks["trade"] is None

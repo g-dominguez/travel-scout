@@ -11,6 +11,8 @@ from enum import Enum
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.proposal_days import group_by_day
+from travel_scout.proposal_picks import NO_PICKS
+from travel_scout.proposal_picks import picks as pick_proposals
 from travel_scout.brief import (
     Brief,
     BriefHistory,
@@ -987,6 +989,7 @@ class Engine:
             status = ThreadStatus.DRAFTING
         share = self.call_share(thread_id)
         proposals = self._storage.proposals(thread_id)
+        now = self._clock.now()
         return ThreadView(
             thread_id=thread_id,
             owner_id=thread.owner_id,
@@ -1003,8 +1006,11 @@ class Engine:
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
             proposals=tuple(view_of(p) for p in proposals),
-            days=group_by_day(
-                proposals, self._storage.alert_history(thread_id), self._clock.now()
+            days=group_by_day(proposals, self._storage.alert_history(thread_id), now),
+            picks=(
+                pick_proposals(proposals, history.versions[approved - 1], now)
+                if approved is not None
+                else NO_PICKS
             ),
         )
 
