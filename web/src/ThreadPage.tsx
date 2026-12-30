@@ -96,6 +96,7 @@ export function ThreadPage({ threadId }: { threadId: string }) {
         <Proposals
           threadId={threadId}
           days={thread.days}
+          picks={thread.picks}
           onCallsUsed={(used) => setThread({ ...thread, calls_used_today: used })}
         />
       ) : (

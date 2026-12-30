@@ -117,7 +117,7 @@ textarea { width: 100%; font: inherit; font-size: 16px; padding: 0.6rem; border:
 .line-flight { flex: 1; font-size: 0.9rem; }
 .line-groups { list-style: none; padding: 0; margin: 0.15rem 0; }
 .line-groups strong { font-size: 1.05rem; }
-.line .label { margin-left: 0.4rem; }
+.line .label { margin-left: 0.4rem; white-space: nowrap; }
 .onward { margin: 0.1rem 0; color: #6b4e00; }
 .line h3 { font-size: 0.9rem; margin: 0.8rem 0 0.2rem; }
 .line .details p { margin: 0.2rem 0; }
@@ -128,3 +128,13 @@ textarea { width: 100%; font: inherit; font-size: 16px; padding: 0.6rem; border:
 .change.back { background: #efe3f8; color: #5b2a86; }
 .change.low, .change.other { background: #fff1c2; color: #6b4e00; }
 .more { border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0.4rem 0; }
+
+/* Proposals tab: the picks above the day chips */
+.picks { margin: 0.6rem 0 0.4rem; }
+.pick { padding: 0.7rem 0.8rem; border: 1px solid #cfd6dd; border-radius: 0.6rem; background: #fff; overflow-wrap: anywhere; }
+.pick-title { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--accent); }
+.pick-price { font-weight: 600; margin: 0.15rem 0; }
+.pick-notes { margin: 0.25rem 0; }
+.trade { margin: 0.35rem 0; text-align: center; font-size: 0.85rem; font-weight: 600; color: #39424c; }
+.cards { list-style: none; padding: 0; margin: 0.25rem 0 0; color: #39424c; }
+.cards li { margin: 0.05rem 0; }

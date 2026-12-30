@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from travel_scout.alerts import AlertHistory, decide_alerts
-from travel_scout.brief import Cabin
+from travel_scout.brief import Cabin, CardProgram
 from travel_scout.money import Money
 from travel_scout.proposal import (
     GroupChoice,
@@ -15,6 +15,7 @@ from travel_scout.proposal import (
     Proposal,
     SeatCount,
 )
+from travel_scout.transfer_partners import TransferPartner
 
 from briefs import europe_brief
 
@@ -413,8 +414,7 @@ def test_booking_groups_with_the_same_price_share_one_line_with_the_seat_count()
 
     [email] = decide([proposal(choices=same)]).emails
 
-    assert "   PE 55k + $100 · all 6 seats\n" in email.body
-    assert "Cleo" not in email.body
+    assert "★ NEW\n   PE 55k + $100 · all 6 seats\n   nonstop" in email.body
 
 
 def test_a_line_names_the_loyalty_program_the_way_people_say_it():
@@ -470,19 +470,219 @@ def test_the_alert_opens_with_what_changed_per_day_and_hub_and_each_hubs_best_pr
     assert email.body.startswith(
         "3 changes: 2 new, 1 price drop.\n"
         "Points are per seat.\n"
+        "Card points are each Booking Group's, for the whole trip.\n"
         "Top 3 per city; the rest are in the app.\n"
         "\n"
-        "WHAT CHANGED\n"
+        "PICKS\n"
+    )
+    assert (
+        "\n\nWHAT CHANGED\n"
         "Sat, Jul 17\n"
         "  Paris: 1 new · best PE 50k\n"
         "  Nice: 1 new, 1 price drop · best Eco 30k\n"
         "Sun, Jul 18: nothing changed\n"
         "\n"
         f"{RULE}\n"
-    )
+    ) in email.body
 
 
 def test_a_hub_away_from_nice_with_no_way_there_found_says_so():
     [email] = decide([proposal(origin="CDG")]).emails
 
     assert "▸ PARIS\n   way there not found\n" in email.body
+
+
+# ---------- the picks and card points (made-up numbers) ----------
+
+CHASE, AMEX, CAPITAL_ONE = CardProgram.CHASE, CardProgram.AMEX, CardProgram.CAPITAL_ONE
+
+
+def couple(who, cabin, points, *cards, taxes="50", last_seen=MONDAY) -> GroupChoice:
+    """Two seats on aeroplan; each card is (card, card points, program points)."""
+    return GroupChoice(
+        booking_group=who,
+        cabin=cabin,
+        program="aeroplan",
+        points_per_seat=points,
+        taxes_per_seat=usd(taxes),
+        seats=2,
+        transfers=tuple(TransferPartner(card, "aeroplan", c, p) for card, c, p in cards),
+        last_seen=last_seen,
+    )
+
+
+def via_paris(onward_cost="240", cabin=PE, last_seen=MONDAY) -> Proposal:
+    """The spec's reference shape: a cash flight to the hub the day before, a
+    night there, a first-choice award to a city that isn't the destination,
+    then a cash flight on to it, 4h+ after landing."""
+    return Proposal(
+        origin="CDG",
+        destination="JFK",
+        departs_on=JUL_18,
+        departs_at="2027-07-18T10:00:00",
+        flight_numbers="XX200",
+        choices=(
+            couple("Ana & Ben", cabin, 28_150, (CHASE, 1, 1), (AMEX, 5, 4), last_seen=last_seen),
+            couple("Cleo & Dev", PE, 28_150, (CAPITAL_ONE, 5, 3), last_seen=last_seen),
+            couple("Eli & Fay", Y, 15_000, (AMEX, 5, 4), last_seen=last_seen),
+        ),
+        positioning=(
+            PositioningPart(PartKind.FLIGHT, "NCE", "CDG", JUL_17, usd("300")),
+            PositioningPart(PartKind.STAY, "CDG", "CDG", JUL_17, usd("180"), nights=1),
+            PositioningPart(
+                PartKind.FLIGHT, "JFK", "LAX", JUL_18,
+                usd(onward_cost) if onward_cost else None,
+            ),
+        ),
+    )
+
+
+def direct(cabin=PE) -> Proposal:
+    """More card points, less cash: a first-choice award straight to LAX."""
+    return Proposal(
+        origin="NCE",
+        destination="LAX",
+        departs_on=JUL_18,
+        departs_at="2027-07-18T09:00:00",
+        flight_numbers="XX100",
+        choices=(
+            couple("Ana & Ben", cabin, 35_000, (CHASE, 1, 1), (AMEX, 5, 4), taxes="40"),
+            couple("Cleo & Dev", PE, 35_000, (CAPITAL_ONE, 5, 3), taxes="40"),
+            couple("Eli & Fay", Y, 20_000, (AMEX, 5, 4), taxes="40"),
+        ),
+    )
+
+
+def test_the_alert_shows_the_two_picks_and_the_trade_between_them_before_what_changed():
+    # Fewest points: 56,300 + 93,834 + 37,500 on each group's best card; cash
+    # is $300 taxes + $300 + $240 of flights, the $180 night left out.
+    # Least cash: 70,000 + 116,667 + 50,000; $240 of taxes.
+    [email] = decide([direct(), via_paris()]).emails
+
+    assert (
+        "PICKS\n"
+        "Fewest points\n"
+        "   NCE → CDG → JFK → LAX · Jul 17-18\n"
+        "   187,634 card points + $840, whole trip\n"
+        "   XX200 CDG to JFK, Sun, Jul 18, 10:00\n"
+        "   +1 night\n"
+        "   Ana & Ben · Aeroplan: Chase 56,300 · Amex 70,375\n"
+        "   Cleo & Dev · Aeroplan: Capital One 93,834\n"
+        "   Eli & Fay · Aeroplan: Amex 37,500\n"
+        f"   {THREAD}?day=2027-07-18&hub=Paris\n"
+        "\n"
+        "↕ Least cash: 49,033 more points, saves $600\n"
+        "\n"
+        "Least cash\n"
+        "   NCE → LAX · Jul 18\n"
+        "   236,667 card points + $240, whole trip\n"
+        "   XX100 NCE to LAX, Sun, Jul 18, 09:00\n"
+        "   Ana & Ben · Aeroplan: Chase 70,000 · Amex 87,500\n"
+        "   Cleo & Dev · Aeroplan: Capital One 116,667\n"
+        "   Eli & Fay · Aeroplan: Amex 50,000\n"
+        f"   {THREAD}?day=2027-07-18&hub=Nice\n"
+        "\n"
+        "WHAT CHANGED\n"
+    ) in email.body
+    assert in_order(email.body, "2 changes: 2 new.\n", "PICKS\n", "WHAT CHANGED\n", RULE)
+
+
+def test_one_proposal_that_wins_both_picks_shows_once_without_a_trade():
+    [email] = decide([via_paris()]).emails
+
+    assert "PICKS\nFewest points and least cash\n   NCE → CDG → JFK → LAX" in email.body
+    assert "Least cash:" not in email.body
+
+
+def test_a_pick_with_unknown_cash_says_what_is_unknown_and_never_0():
+    [email] = decide([direct(), via_paris(onward_cost=None)]).emails
+
+    assert (
+        "Fewest points\n"
+        "   NCE → CDG → JFK → LAX · Jul 17-18\n"
+        "   187,634 card points + cash unknown: no price found for"
+        " JFK to LAX flight on Sun 18 Jul 2027, whole trip\n"
+    ) in email.body
+    assert "Least cash\n   NCE → LAX" in email.body
+    assert "↕" not in email.body  # no trade without both amounts
+    assert "$0" not in email.body
+
+
+def test_a_pick_and_its_line_say_when_its_prices_were_last_seen_over_3_days_ago():
+    old = MONDAY - timedelta(days=5)
+
+    [email] = decide([via_paris(last_seen=old)]).emails
+
+    assert "   +1 night · last seen Jan 27\n   Ana & Ben" in email.body
+    assert "   nonstop · Aeroplan · night before · last seen Jan 27\n" in email.body
+
+
+def test_when_no_proposal_books_every_first_choice_the_picks_say_their_cabins():
+    # Ana & Ben's first choice is premium economy; both book economy here.
+    [email] = decide([direct(cabin=Y), via_paris(cabin=Y)]).emails
+
+    assert (
+        "   +1 night · cabins: Ana & Ben: economy; Cleo & Dev: premium economy;"
+        " Eli & Fay: economy\n"
+    ) in email.body
+
+
+def test_each_line_shows_what_each_booking_group_pays_from_each_card():
+    [email] = decide([via_paris()]).emails
+
+    assert "Card points are each Booking Group's, for the whole trip.\n" in email.body
+    assert in_order(
+        email.body,
+        "WHAT CHANGED",
+        "10:00  XX200 to JFK  ★ NEW\n",
+        "   nonstop · Aeroplan · night before\n"
+        "   Ana & Ben · Aeroplan: Chase 56,300 · Amex 70,375\n"
+        "   Cleo & Dev · Aeroplan: Capital One 93,834\n"
+        "   Eli & Fay · Aeroplan: Amex 37,500\n",
+    )
+
+
+def test_booking_groups_paying_the_same_from_the_same_cards_share_a_line():
+    alike = (
+        couple("Ana & Ben", PE, 30_000, (AMEX, 1, 1)),
+        couple("Cleo & Dev", PE, 30_000, (AMEX, 1, 1)),
+        couple("Eli & Fay", Y, 20_000, (AMEX, 1, 1)),
+    )
+
+    [email] = decide([proposal(choices=alike)]).emails
+
+    assert "   Ana & Ben, Cleo & Dev · Aeroplan: Amex 60,000 each\n" in email.body
+    assert "   Eli & Fay · Aeroplan: Amex 40,000\n" in email.body
+
+
+def test_a_group_whose_cards_dont_reach_the_program_says_so():
+    [email] = decide([proposal()]).emails
+
+    assert "   Aeroplan: no card transfers there\n" in email.body
+
+
+def test_groups_that_no_card_reaches_share_a_line_without_each():
+    nowhere = (
+        GroupChoice("Ana & Ben", PE, "aeroplan", 30_000, usd("50"), seats=2),
+        GroupChoice("Cleo & Dev", PE, "aeroplan", 30_000, usd("50"), seats=2),
+    )
+
+    [email] = decide([proposal(choices=nowhere)]).emails
+
+    assert "   Ana & Ben, Cleo & Dev · Aeroplan: no card transfers there\n" in email.body
+
+
+def test_the_weekly_summary_has_the_picks_too():
+    first = decide([direct(), via_paris()], now=MONDAY)
+
+    [summary] = decide(
+        [direct(), via_paris()], first.history, now=MONDAY + timedelta(days=7)
+    ).emails
+
+    assert in_order(
+        summary.body,
+        "2 Proposals alerted this week.\n",
+        "PICKS\nFewest points\n",
+        "↕ Least cash: 49,033 more points, saves $600\n",
+        "SUN, JUL 18, LEAVING EUROPE",
+    )

@@ -76,6 +76,8 @@ export type LineView = {
   change: string | null; // what the last alert email said: "New", "price dropped", ...
   groups: GroupSeats[];
   timing: "same day" | "night before";
+  cards: string[]; // what each Booking Group pays from each card, whole trip
+  old_prices: string[]; // e.g. "last seen Dec 26"
 };
 export type PositioningStep = {
   kind: "flight" | "train" | "stay";
@@ -98,6 +100,21 @@ export type HubView = {
   lines: LineView[];
 };
 export type DayView = { day: string; hubs: HubView[] };
+// Fewest points and Least cash, worded by the server the same as the alert
+// email (src/travel_scout/picks_view.py).
+export type PickView = {
+  title: string;
+  proposal_id: string;
+  day: string;
+  hub: string;
+  route: string;
+  dates: string;
+  flight: string;
+  price: string;
+  notes: string[];
+  cards: string[];
+};
+export type PicksView = { picks: PickView[]; trade: string | null };
 export type OpenedProposal = {
   proposal: Proposal;
   rechecked: boolean;
@@ -117,6 +134,7 @@ export type Thread = {
   ended_because: string | null;
   proposals: Proposal[];
   days: DayView[];
+  picks: PicksView;
 };
 export type ThreadSummary = Pick<Thread, "thread_id" | "title" | "status" | "pending_version">;
 

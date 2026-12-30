@@ -13,6 +13,7 @@ from travel_scout.brief import Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import PartKind, PositioningPart, Proposal, proposal_id
 from travel_scout.trip_cost import TripCost, trip_cost
+from travel_scout.trip_text import card_lines, old_price_notes
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,8 @@ class LineView:
     seats: tuple[str, ...]  # seats left per cabin and program, e.g. "economy, aeroplan: 6 left, need 6"
     timing: str  # "same day", or "night before" when the trip to the hub starts earlier
     cost: TripCost  # whole trip: card points, cash, extra nights, old prices
+    cards: tuple[str, ...] = ()  # e.g. "Ana & Ben · Aeroplan: Chase 56,300 · Amex 70,375"
+    old_prices: tuple[str, ...] = ()  # e.g. "last seen Dec 26"
 
 
 @dataclass(frozen=True)
@@ -138,7 +141,7 @@ def group_by_day(
     of `now`, when the Planner looks."""
     by_day: dict[date, dict[str, list[Proposal]]] = {}
     for p in proposals:
-        by_day.setdefault(p.departs_on, {}).setdefault(_city(p.origin), []).append(p)
+        by_day.setdefault(p.departs_on, {}).setdefault(city_of(p.origin), []).append(p)
     return tuple(
         DayView(
             day=day,
@@ -162,7 +165,7 @@ def _hub_order(city: str, proposals: list[Proposal]) -> tuple:
     return (not above_economy, minutes is None, minutes or 0, city)
 
 
-def _city(airport: str) -> str:
+def city_of(airport: str) -> str:
     hub = _CITY_OF.get(airport)
     return hub.city if hub else airport
 
@@ -172,7 +175,7 @@ def _hub(
 ) -> HubView:
     ordered = sorted(proposals, key=_line_order)
     lines = tuple(_line(p, history, now) for p in ordered)
-    steps = tuple(_step(part, _travelers(ordered[0])) for part in _to_hub(ordered[0]))
+    steps = tuple(_step(part, _travelers(ordered[0])) for part in to_hub(ordered[0]))
     return HubView(
         city=city,
         airports=tuple(sorted({p.origin for p in proposals})),
@@ -194,7 +197,7 @@ def _best(proposals: list[Proposal]) -> tuple[CabinBest, ...]:
     )
 
 
-def _to_hub(proposal: Proposal) -> tuple[PositioningPart, ...]:
+def to_hub(proposal: Proposal) -> tuple[PositioningPart, ...]:
     """The Positioning before the award flight: everything in travel order
     until the first part that starts where the award flight lands."""
     return tuple(
@@ -202,9 +205,9 @@ def _to_hub(proposal: Proposal) -> tuple[PositioningPart, ...]:
     )
 
 
-def _onward(proposal: Proposal) -> tuple[PositioningPart, ...]:
+def onward(proposal: Proposal) -> tuple[PositioningPart, ...]:
     """The Positioning after the award flight, from where it lands."""
-    return proposal.positioning[len(_to_hub(proposal)) :]
+    return proposal.positioning[len(to_hub(proposal)) :]
 
 
 def _travelers(proposal: Proposal) -> int:
@@ -238,7 +241,7 @@ def _total(costs: list[Money | None]) -> Money | None:
 def _timing(proposal: Proposal) -> str:
     early = any(
         part.kind == PartKind.STAY or part.on < proposal.departs_on
-        for part in _to_hub(proposal)
+        for part in to_hub(proposal)
     )
     return "night before" if early else "same day"
 
@@ -256,6 +259,7 @@ def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
     p = proposal
     last = history.flights.get(flight_key(p))
     was = last.was_points_per_seat if last else {}
+    cost = trip_cost(p, now)
     return LineView(
         proposal_id=proposal_id(p),
         flight_numbers=p.flight_numbers,
@@ -264,7 +268,7 @@ def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
         connections=p.connections,
         arrives_at=p.arrives_at,
         lands_in=p.destination,
-        onward=tuple(_step(part, _travelers(p)) for part in _onward(p)),
+        onward=tuple(_step(part, _travelers(p)) for part in onward(p)),
         labels=p.labels,
         change=last.change if last else None,
         groups=tuple(
@@ -281,7 +285,9 @@ def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
         ),
         seats=tuple(count.text for count in p.seats),
         timing=_timing(p),
-        cost=trip_cost(p, now),
+        cost=cost,
+        cards=card_lines(cost),
+        old_prices=old_price_notes(cost),
     )
 
 
