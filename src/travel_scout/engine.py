@@ -1003,7 +1003,9 @@ class Engine:
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
             proposals=tuple(view_of(p) for p in proposals),
-            days=group_by_day(proposals, self._storage.alert_history(thread_id)),
+            days=group_by_day(
+                proposals, self._storage.alert_history(thread_id), self._clock.now()
+            ),
         )
 
     def booked_thread(self, thread_id: str) -> None:

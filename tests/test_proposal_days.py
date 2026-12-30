@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from travel_scout.alerts import AlertHistory, decide_alerts
-from travel_scout.brief import Cabin
+from travel_scout.brief import Cabin, CardProgram
 from travel_scout.money import Money
 from travel_scout.proposal import (
     GroupChoice,
@@ -18,6 +18,8 @@ from travel_scout.proposal import (
     proposal_id,
 )
 from travel_scout.proposal_days import group_by_day
+from travel_scout.transfer_partners import TransferPartner
+from travel_scout.trip_cost import CardCost
 
 from briefs import europe_brief
 
@@ -61,8 +63,11 @@ def proposal(
     )
 
 
-def days(*proposals, history=None):
-    return group_by_day(proposals, history or AlertHistory())
+LOOKING_AT = datetime(2027, 3, 10, 12, 0, tzinfo=UTC)  # when the Planner looks
+
+
+def days(*proposals, history=None, now=LOOKING_AT):
+    return group_by_day(proposals, history or AlertHistory(), now)
 
 
 def test_one_proposal_makes_one_day_with_one_hub_and_one_line():
@@ -406,3 +411,39 @@ def test_a_run_that_sends_no_alert_email_keeps_the_last_emails_labels():
     _, line = only_line([p], quiet)
 
     assert line.change == "New"
+
+
+def test_each_line_carries_its_whole_trip_cost_as_of_when_the_planner_looks():
+    seen = LOOKING_AT - timedelta(days=5)
+    award = GroupChoice(
+        booking_group="Ana & Ben & Cleo & Dev",
+        cabin=PE,
+        program="aeroplan",
+        points_per_seat=50_000,
+        taxes_per_seat=usd("80"),
+        seats=4,
+        transfers=(
+            TransferPartner(CardProgram.AMEX, "aeroplan"),
+            TransferPartner(CardProgram.CAPITAL_ONE, "aeroplan", 5, 4),
+        ),
+        last_seen=seen,
+    )
+    night = PositioningPart(
+        kind=PartKind.STAY, origin="LHR", destination="LHR", on=JUL_17,
+        cost=usd("500"), nights=1,
+    )
+    train = PositioningPart(
+        kind=PartKind.TRAIN, origin="NCE", destination="LHR", on=JUL_17, cost=usd("600"),
+    )
+
+    [day] = days(proposal(origin="LHR", choices=(award,), positioning=(train, night)))
+    [line] = day.hubs[0].lines
+
+    assert line.cost.card_points[0].cards == (
+        CardCost(CardProgram.AMEX, 200_000),
+        CardCost(CardProgram.CAPITAL_ONE, 250_000),
+    )
+    assert line.cost.best_card_points == 200_000
+    assert line.cost.cash_usd == Decimal("920")  # $320 taxes + $600 train, not the night
+    assert line.cost.nights == 1
+    assert [old.last_seen for old in line.cost.old_prices] == [seen]

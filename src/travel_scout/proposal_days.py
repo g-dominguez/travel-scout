@@ -4,7 +4,7 @@ The grouping and order live here so the two can't disagree."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from itertools import takewhile
 
@@ -12,6 +12,7 @@ from travel_scout.alert_history import AlertHistory, flight_key
 from travel_scout.brief import Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import PartKind, PositioningPart, Proposal, proposal_id
+from travel_scout.trip_cost import TripCost, trip_cost
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class LineView:
     groups: tuple[GroupSeats, ...]  # one per Booking Group, in the Brief's order
     seats: tuple[str, ...]  # seats left per cabin and program, e.g. "economy, aeroplan: 6 left, need 6"
     timing: str  # "same day", or "night before" when the trip to the hub starts earlier
+    cost: TripCost  # whole trip: card points, cash, extra nights, old prices
 
 
 @dataclass(frozen=True)
@@ -128,11 +130,12 @@ _MINUTES_FROM_NICE = {hub.city: hub.minutes_from_nice for hub in HUB_CITIES}
 
 
 def group_by_day(
-    proposals: Sequence[Proposal], history: AlertHistory
+    proposals: Sequence[Proposal], history: AlertHistory, now: datetime
 ) -> tuple[DayView, ...]:
     """Days in date order, hubs in each day in the order above, lines in each
     hub by cabin and then points per seat. Change labels are the ones the
-    last alert email gave, as `history` keeps them."""
+    last alert email gave, as `history` keeps them. Prices are old or not as
+    of `now`, when the Planner looks."""
     by_day: dict[date, dict[str, list[Proposal]]] = {}
     for p in proposals:
         by_day.setdefault(p.departs_on, {}).setdefault(_city(p.origin), []).append(p)
@@ -140,7 +143,7 @@ def group_by_day(
         DayView(
             day=day,
             hubs=tuple(
-                _hub(city, found, history)
+                _hub(city, found, history, now)
                 for city, found in sorted(hubs.items(), key=lambda h: _hub_order(*h))
             ),
         )
@@ -164,9 +167,11 @@ def _city(airport: str) -> str:
     return hub.city if hub else airport
 
 
-def _hub(city: str, proposals: list[Proposal], history: AlertHistory) -> HubView:
+def _hub(
+    city: str, proposals: list[Proposal], history: AlertHistory, now: datetime
+) -> HubView:
     ordered = sorted(proposals, key=_line_order)
-    lines = tuple(_line(p, history) for p in ordered)
+    lines = tuple(_line(p, history, now) for p in ordered)
     steps = tuple(_step(part, _travelers(ordered[0])) for part in _to_hub(ordered[0]))
     return HubView(
         city=city,
@@ -247,7 +252,7 @@ def _line_order(proposal: Proposal) -> tuple:
     return (seats, tuple(c.points_per_seat for c in choices))
 
 
-def _line(proposal: Proposal, history: AlertHistory) -> LineView:
+def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
     p = proposal
     last = history.flights.get(flight_key(p))
     was = last.was_points_per_seat if last else {}
@@ -276,6 +281,7 @@ def _line(proposal: Proposal, history: AlertHistory) -> LineView:
         ),
         seats=tuple(count.text for count in p.seats),
         timing=_timing(p),
+        cost=trip_cost(p, now),
     )
 
 
