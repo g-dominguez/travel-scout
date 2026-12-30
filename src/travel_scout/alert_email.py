@@ -1,7 +1,8 @@
 """The alert email and weekly summary text: Proposals grouped by the day the
 award flight leaves Europe, then by hub city, as the Proposals tab shows them.
-Plain text, short lines, for reading on a phone. Points per seat only, never
-totals: each Traveler pays their own."""
+Plain text, short lines, for reading on a phone. Airline points are per seat;
+card points are each Booking Group's for the whole trip, as each group pays
+from its own cards. The picks come first."""
 
 from collections.abc import Sequence
 from urllib.parse import urlencode
@@ -9,6 +10,7 @@ from urllib.parse import urlencode
 from travel_scout.brief import Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import PartKind
+from travel_scout.picks_view import PicksView
 from travel_scout.proposal_days import (
     DayView,
     GroupSeats,
@@ -16,44 +18,15 @@ from travel_scout.proposal_days import (
     LineView,
     PositioningStep,
 )
+from travel_scout.trip_text import PROGRAM_NAMES, date_span
+
+__all__ = ["PROGRAM_NAMES", "alert_subject", "alert_text", "grouped_text"]
 
 CABIN_SHORT = {
     Cabin.FIRST: "First",
     Cabin.BUSINESS: "Biz",
     Cabin.PREMIUM_ECONOMY: "PE",
     Cabin.ECONOMY: "Eco",
-}
-
-PROGRAM_NAMES = {
-    # the award source's name for a Loyalty Program -> the name people use;
-    # one missing here shows as the source names it
-    "aeromexico": "Aeromexico",
-    "aeroplan": "Aeroplan",
-    "alaska": "Alaska",
-    "american": "AAdvantage",
-    "azul": "Azul",
-    "british": "British Airways",
-    "connectmiles": "ConnectMiles",
-    "delta": "Delta",
-    "emirates": "Emirates",
-    "ethiopian": "Ethiopian",
-    "etihad": "Etihad",
-    "eurobonus": "EuroBonus",
-    "finnair": "Finnair",
-    "flyingblue": "Flying Blue",
-    "iberia": "Iberia",
-    "jetblue": "JetBlue",
-    "lifemiles": "LifeMiles",
-    "lufthansa": "Miles & More",
-    "qantas": "Qantas",
-    "qatar": "Qatar",
-    "saudia": "Saudia",
-    "singapore": "KrisFlyer",
-    "smiles": "Smiles",
-    "turkish": "Turkish",
-    "united": "United",
-    "velocity": "Velocity",
-    "virginatlantic": "Virgin Atlantic",
 }
 
 CHANGE_TAGS = {
@@ -84,29 +57,67 @@ def alert_subject(changes: int, route: str, days: Sequence[DayView]) -> str:
 
 def _days(days: Sequence[DayView]) -> str:
     """"Jul 17", "Jul 17-18" or "Jul 31-Aug 1"."""
-    first, last = days[0].day, days[-1].day
-    start = f"{first:%b} {first.day}"
-    if last == first:
-        return start
-    if last.month == first.month:
-        return f"{start}-{last.day}"
-    return f"{start}-{last:%b} {last.day}"
+    return date_span(days[0].day, days[-1].day)
 
 
-def alert_text(days: Sequence[DayView], thread_link: str) -> str:
-    """What changed, on top, so the email can be read in one screen; then
-    every day in full."""
+def alert_text(days: Sequence[DayView], picks: PicksView, thread_link: str) -> str:
+    """What changed, on top, so the email can be read in one screen: the
+    count, the picks, then per day and hub; then every day in full."""
     changes = [line.change for line in _lines(days) if line.change]
     counted = f"{len(changes)} change{'' if len(changes) == 1 else 's'}: {_count(changes)}."
     note, leave_out = _note(days)
     head = "\n".join([counted, note, f"Top {TOP} per city; the rest are in the app."])
-    return "\n\n".join([head, _what_changed(days), *(_day(d, thread_link, leave_out) for d in days)])
+    return "\n\n".join([
+        head,
+        *_picks(picks, thread_link),
+        _what_changed(days),
+        *(_day(d, thread_link, leave_out) for d in days),
+    ])
 
 
-def grouped_text(days: Sequence[DayView], thread_link: str) -> str:
-    """The weekly summary's: a note on how to read it, then the days."""
+def grouped_text(days: Sequence[DayView], picks: PicksView, thread_link: str) -> str:
+    """The weekly summary's: the picks, a note on how to read it, then the
+    days."""
     note, leave_out = _note(days)
-    return "\n\n".join([note, *(_day(d, thread_link, leave_out) for d in days)])
+    return "\n\n".join(
+        [*_picks(picks, thread_link), note, *(_day(d, thread_link, leave_out) for d in days)]
+    )
+
+
+def _picks(picks: PicksView, thread_link: str) -> list[str]:
+    """E.g.
+    PICKS
+    Fewest points
+       NCE → CDG → JFK → LAX · Jul 17-18
+       187,634 card points + $840, whole trip
+       XX200 CDG to JFK, Sun, Jul 18, 10:00
+       +1 night
+       Ana & Ben · Aeroplan: Chase 56,300 · Amex 70,375
+       <link to its day and hub in the tab>
+
+    ↕ Least cash: 49,033 more points, saves $600
+
+    Least cash
+       ...
+    Nothing when there are no picks."""
+    if not picks.picks:
+        return []
+    cards = []
+    for pick in picks.picks:
+        link = f"{thread_link}?{urlencode({'day': pick.day.isoformat(), 'hub': pick.hub})}"
+        rows = [
+            f"{pick.route} · {pick.dates}",
+            pick.price,
+            pick.flight,
+            *([" · ".join(pick.notes)] if pick.notes else []),
+            *pick.cards,
+            link,
+        ]
+        cards.append("\n".join([pick.title, *(f"   {row}" for row in rows)]))
+    cards[0] = f"PICKS\n{cards[0]}"
+    if picks.trade:
+        cards.insert(1, f"↕ {picks.trade}")
+    return cards
 
 
 SEPARATE_TICKETS = "separate tickets"
@@ -116,9 +127,13 @@ def _note(days: Sequence[DayView]) -> tuple[str, set[str]]:
     """A label every Proposal has ("separate tickets") is said once in the
     note, and left off the lines."""
     lines = _lines(days)
+    cards = "\nCard points are each Booking Group's, for the whole trip." if lines else ""
     if lines and all(SEPARATE_TICKETS in line.labels for line in lines):
-        return "Points are per seat; every Proposal is separate tickets.", {SEPARATE_TICKETS}
-    return "Points are per seat.", set()
+        return (
+            f"Points are per seat; every Proposal is separate tickets.{cards}",
+            {SEPARATE_TICKETS},
+        )
+    return f"Points are per seat.{cards}", set()
 
 
 def _lines(days: Sequence[DayView]) -> list[LineView]:
@@ -225,7 +240,8 @@ def _line(line: LineView, leave_out: set[str]) -> str:
     """E.g.
     10:05  XX100 to LAX  ★ NEW
        PE 55k + $100 · all 6 seats
-       nonstop · aeroplan · same day
+       nonstop · Aeroplan · same day
+       Ana & Ben · Aeroplan: Chase 110,000 · Amex 137,500
     """
     top = f"{line.departs_at or '--:--'}  {line.flight_numbers or 'Flight'} to {line.lands_in}"
     if line.change:
@@ -234,8 +250,10 @@ def _line(line: LineView, leave_out: set[str]) -> str:
     seats = list(line.seats) if line.change == "seats running low" else []
     programs = ", ".join(dict.fromkeys(PROGRAM_NAMES.get(g.program, g.program) for g in line.groups))
     labels = [x for x in line.labels if x not in leave_out]
-    details = " · ".join([_stops(line), programs, line.timing, *labels])
-    return "\n".join([top, *groups, *(f"   {s}" for s in seats), f"   {details}"])
+    details = " · ".join([_stops(line), programs, line.timing, *labels, *line.old_prices])
+    return "\n".join(
+        [top, *groups, *(f"   {s}" for s in seats), f"   {details}", *(f"   {c}" for c in line.cards)]
+    )
 
 
 def _tag(line: LineView) -> str:

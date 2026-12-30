@@ -1,4 +1,5 @@
-// The Proposals tab: a sticky row of day chips (the day the award flight
+// The Proposals tab: the picks (Fewest points and Least cash, with the trade
+// between them), a sticky row of day chips (the day the award flight
 // leaves Europe), then one row per hub city for that day, in the server's
 // order. A hub opens in place to show how to get there from Nice and its
 // lines. Opening a line rechecks its seats when the Brief's call budget allows
@@ -16,6 +17,8 @@ import {
   type LineView,
   type Money,
   type OpenedProposal,
+  type PickView,
+  type PicksView,
   type PositioningStep,
 } from "./api";
 
@@ -24,6 +27,7 @@ const TOP_LINES = 3;
 export function Proposals(props: {
   threadId: string;
   days: DayView[];
+  picks: PicksView;
   onCallsUsed: (used: number) => void;
 }) {
   const { days } = props;
@@ -55,6 +59,7 @@ export function Proposals(props: {
 
   return (
     <section className="proposals" aria-label="Proposals">
+      <Picks threadId={props.threadId} picks={props.picks} onCallsUsed={props.onCallsUsed} />
       <div className="day-chips" role="tablist" aria-label="Day the flight leaves Europe">
         {days.map((d) => {
           const lines = d.hubs.reduce((n, h) => n + h.lines.length, 0);
@@ -88,6 +93,58 @@ export function Proposals(props: {
         />
       ))}
     </section>
+  );
+}
+
+function Picks(props: { threadId: string; picks: PicksView; onCallsUsed: (used: number) => void }) {
+  const [first, second] = props.picks.picks;
+  if (!first) return null;
+  const card = (pick: PickView) => (
+    <PickCard key={pick.proposal_id} threadId={props.threadId} pick={pick} onCallsUsed={props.onCallsUsed} />
+  );
+  return (
+    <div className="picks" aria-label="Picks">
+      {card(first)}
+      {props.picks.trade && <p className="trade">↕ {props.picks.trade}</p>}
+      {second && card(second)}
+    </div>
+  );
+}
+
+function PickCard(props: { threadId: string; pick: PickView; onCallsUsed: (used: number) => void }) {
+  const p = props.pick;
+  return (
+    <div className="pick">
+      <div className="pick-title">{p.title}</div>
+      <div>
+        <strong>{p.route}</strong> · {p.dates}
+      </div>
+      <div className="pick-price">{p.price}</div>
+      <div className="hint small">{p.flight}</div>
+      {p.notes.length > 0 && (
+        <div className="labels pick-notes">
+          {p.notes.map((note) => (
+            <span key={note} className="label">
+              {note}
+            </span>
+          ))}
+        </div>
+      )}
+      <Cards cards={p.cards} />
+      <Opener threadId={props.threadId} proposalId={p.proposal_id} onCallsUsed={props.onCallsUsed} />
+    </div>
+  );
+}
+
+/** What each Booking Group pays from each card, e.g. "Chase 56,300 · Amex 70,375". */
+function Cards({ cards }: { cards: string[] }) {
+  if (cards.length === 0) return null;
+  return (
+    <ul className="cards small">
+      {cards.map((c) => (
+        <li key={c}>{c}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -157,31 +214,6 @@ function HubRow(props: {
 
 function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: number) => void }) {
   const l = props.line;
-  const [opened, setOpened] = useState<OpenedProposal>();
-  const [shown, setShown] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-
-  const open = async () => {
-    if (opened) {
-      // Already rechecked once on this page: show it again without another call.
-      setShown(true);
-      return;
-    }
-    setBusy(true);
-    setError(undefined);
-    try {
-      const result = await api.openProposal(props.threadId, l.proposal_id);
-      setOpened(result);
-      setShown(true);
-      props.onCallsUsed(result.calls_used_today);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const mixed = l.groups.length > 1;
   const programs = [...new Set(l.groups.map((g) => g.program))].join(", ");
   return (
@@ -205,7 +237,7 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
         {[programs, l.arrives_at && `lands ${l.lands_in} ${landing(l.arrives_at)}`, l.timing]
           .filter(Boolean)
           .join(" · ")}
-        {l.labels.map((label) => (
+        {[...l.labels, ...l.old_prices].map((label) => (
           <span key={label} className="label">
             {label}
           </span>
@@ -216,6 +248,41 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
           then {onwardText(step)}
         </p>
       ))}
+      <Cards cards={l.cards} />
+      <Opener threadId={props.threadId} proposalId={l.proposal_id} onCallsUsed={props.onCallsUsed} />
+    </li>
+  );
+}
+
+/** Open: recheck the Proposal's seats (when the budget allows) and show it. */
+function Opener(props: { threadId: string; proposalId: string; onCallsUsed: (used: number) => void }) {
+  const [opened, setOpened] = useState<OpenedProposal>();
+  const [shown, setShown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const open = async () => {
+    if (opened) {
+      // Already rechecked once on this page: show it again without another call.
+      setShown(true);
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = await api.openProposal(props.threadId, props.proposalId);
+      setOpened(result);
+      setShown(true);
+      props.onCallsUsed(result.calls_used_today);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
       {!shown && (
         <button className="open" onClick={open} disabled={busy}>
           {busy ? "Rechecking seats..." : "Open"}
@@ -230,7 +297,7 @@ function Line(props: { threadId: string; line: LineView; onCallsUsed: (used: num
           </button>
         </>
       )}
-    </li>
+    </>
   );
 }
 

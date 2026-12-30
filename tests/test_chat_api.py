@@ -212,7 +212,10 @@ def test_the_thread_carries_the_picks_with_proposal_ids_to_open_them():
     _, thread = call(world.engine, "GET /briefs/{briefId}", brief_id=world.thread_id)
 
     [proposal] = thread["proposals"]
-    picks = thread["picks"]
-    assert picks["fewest_points"]["proposal_id"] == proposal["proposal_id"]
-    assert picks["least_cash"] is None  # one Proposal wins both
-    assert picks["trade"] is None
+    [pick] = thread["picks"]["picks"]  # one Proposal wins both
+    assert pick["proposal_id"] == proposal["proposal_id"]
+    assert pick["title"] == "Fewest points and least cash"
+    assert pick["price"].endswith(", whole trip")
+    assert thread["picks"]["trade"] is None
+    [line] = [x for d in thread["days"] for h in d["hubs"] for x in h["lines"]]
+    assert line["cards"]  # what each Booking Group pays from each card

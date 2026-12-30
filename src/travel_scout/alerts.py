@@ -14,6 +14,7 @@ from travel_scout.alert_history import (
     old_flight_key,
 )
 from travel_scout.brief import Brief
+from travel_scout.picks_view import picks_view
 from travel_scout.ports import Email
 from travel_scout.proposal import Proposal
 from travel_scout.proposal_days import group_by_day
@@ -90,7 +91,8 @@ def decide_alerts(
     emails = []
     if alerts:
         days = group_by_day(proposals, replace(history, flights=flights), now)
-        body = "\n\n".join([alert_text(days, thread_link), thread_link])
+        chosen = picks_view(proposals, brief, now)
+        body = "\n\n".join([alert_text(days, chosen, thread_link), thread_link])
         emails.append(
             Email(to=to, subject=alert_subject(len(alerts), route, days), body=body)
         )
@@ -102,7 +104,7 @@ def decide_alerts(
             Email(
                 to=to,
                 subject=f"Travel Scout weekly summary: {route}",
-                body=_summary_text(proposals, alerted, thread_link, now),
+                body=_summary_text(brief, proposals, alerted, thread_link, now),
             )
         )
         last_summary, alerted = now, 0
@@ -120,7 +122,11 @@ def decide_alerts(
 
 
 def _summary_text(
-    proposals: Sequence[Proposal], alerted: int, thread_link: str, now: datetime
+    brief: Brief,
+    proposals: Sequence[Proposal],
+    alerted: int,
+    thread_link: str,
+    now: datetime,
 ) -> str:
     if alerted == 0:
         news = "Nothing new this week."
@@ -130,7 +136,8 @@ def _summary_text(
         listed = "No Proposals on the list now. The Brief is still running."
     else:
         # No change labels: they'd be an older alert's.
-        listed = grouped_text(group_by_day(proposals, AlertHistory(), now), thread_link)
+        days = group_by_day(proposals, AlertHistory(), now)
+        listed = grouped_text(days, picks_view(proposals, brief, now), thread_link)
     return f"{news}\n\n{listed}\n\n{thread_link}"
 
 

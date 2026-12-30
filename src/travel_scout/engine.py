@@ -11,8 +11,7 @@ from enum import Enum
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.proposal_days import group_by_day
-from travel_scout.proposal_picks import NO_PICKS
-from travel_scout.proposal_picks import picks as pick_proposals
+from travel_scout.picks_view import NO_PICKS_VIEW, picks_view
 from travel_scout.brief import (
     Brief,
     BriefHistory,
@@ -1008,9 +1007,9 @@ class Engine:
             proposals=tuple(view_of(p) for p in proposals),
             days=group_by_day(proposals, self._storage.alert_history(thread_id), now),
             picks=(
-                pick_proposals(proposals, history.versions[approved - 1], now)
+                picks_view(proposals, history.versions[approved - 1], now)
                 if approved is not None
-                else NO_PICKS
+                else NO_PICKS_VIEW
             ),
         )
 
