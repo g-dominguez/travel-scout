@@ -7,7 +7,7 @@ See `GLOSSARY.md` for the terms in **bold** and `docs/adr/` for the decisions th
 
 ## What it is
 
-A travel agent that is an actual agent. The **Planner** describes in a chat what a group needs ("six of us, Nice to LA by July 19, premium economy, some will fly economy"). Travel Scout asks questions until the request is exact, writes it up as a **Brief**, and once approved works on its own: it searches award flights, works out the **Positioning** on both ends, and reports **Proposals** the Planner forwards to the group. It never books anything or transfers points.
+A travel scout built as an agentic workflow. The **Planner** describes in a chat what a group needs ("six of us, Nice to LA by July 19, premium economy, some will fly economy"). Travel Scout asks questions until the request is exact, writes it up as a **Brief**, and once approved works on its own: it searches award flights, works out the **Positioning** on both ends, and reports **Proposals** the Planner forwards to the group. It never books anything or transfers points.
 
 It's for one person (ADR 0001), separate from Travel Tabby (ADR 0002), runs on AWS with Travel Tabby's stack (ADR 0003), and gets Positioning prices from Firecrawl (ADR 0004).
 
