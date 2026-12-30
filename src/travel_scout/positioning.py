@@ -55,7 +55,7 @@ class Pick:
 
     by: By
     on: date
-    # Trains only: place names for the web search, e.g. "Nice" and "Rome".
+    # Trains only: place names for the web search, e.g. "Boston" and "New York".
     from_place: str | None = None
     to_place: str | None = None
 
@@ -137,7 +137,7 @@ def positioning_prompt(brief: Brief, proposals: list[Proposal]) -> str:
         "",
         "Reply with JSON only, like:",
         '{"proposals": [{"proposal": 1, '
-        '"start": {"by": "train", "on": "YYYY-MM-DD", "from": "Nice", "to": "Rome"}, '
+        '"start": {"by": "train", "on": "YYYY-MM-DD", "from": "Boston", "to": "New York"}, '
         '"end": {"by": "flight", "on": "YYYY-MM-DD"}}]}',
     ]
     return "\n".join(lines)

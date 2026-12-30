@@ -50,7 +50,7 @@ export type Proposal = {
   warning: string;
   copy_for_the_group: string;
 };
-// The same Proposals grouped by the day the award flight leaves Europe, then
+// The same Proposals grouped by the day the award flight leaves, then
 // hub city, in the server's order (src/travel_scout/proposal_days.py).
 export type Cabin = "economy" | "premium economy" | "business" | "first";
 export type Money = { amount: string; currency: string };
@@ -92,7 +92,8 @@ export type PositioningStep = {
 export type HubView = {
   city: string;
   airports: string[];
-  minutes_from_nice: number | null;
+  home: boolean; // the city the Brief starts from
+  from_city: string; // that city, for "From <city>: ..."
   getting_there: PositioningStep[];
   cost_per_person: Money | null;
   best: { cabin: Cabin; points_per_seat: number }[];

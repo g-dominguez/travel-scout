@@ -1,5 +1,5 @@
 """Proposals grouped the way the tab and the alert email show them: by the day
-the award flight leaves Europe, then by hub city, then one line per flight.
+the award flight leaves, then by hub city, then one line per flight.
 The grouping and order live here so the two can't disagree."""
 
 from collections.abc import Sequence
@@ -9,7 +9,8 @@ from decimal import Decimal
 from itertools import takewhile
 
 from travel_scout.alert_history import AlertHistory, flight_key
-from travel_scout.brief import Cabin
+from travel_scout.airports import city_of, km_between
+from travel_scout.brief import Brief, Cabin
 from travel_scout.money import Money
 from travel_scout.proposal import PartKind, PositioningPart, Proposal, proposal_id
 from travel_scout.trip_cost import TripCost, trip_cost
@@ -54,7 +55,8 @@ class LineView:
 
 @dataclass(frozen=True)
 class PositioningStep:
-    """One piece of getting from Nice to the hub."""
+    """One piece of getting from the Brief's origin to the hub, or from where
+    the award flight lands to the destination."""
 
     kind: PartKind
     origin: str
@@ -78,7 +80,8 @@ class HubView:
 
     city: str
     airports: tuple[str, ...]
-    minutes_from_nice: int | None  # from HUB_CITIES; None for a city it doesn't know
+    home: bool  # the city the Brief starts from
+    from_city: str  # that city, e.g. "Chicago", for "From Chicago: ..."
     getting_there: tuple[PositioningStep, ...]  # for the top line; () if none
     cost_per_person: Money | None  # getting_there's total; None if any is unknown
     best: tuple[CabinBest, ...]  # lowest points per seat in each cabin, best cabin first
@@ -88,52 +91,15 @@ class HubView:
 
 @dataclass(frozen=True)
 class DayView:
-    day: date  # when the award flight leaves Europe
+    day: date  # when the award flight leaves
     hubs: tuple[HubView, ...]
 
-
-@dataclass(frozen=True)
-class HubCity:
-    city: str
-    airports: frozenset[str]
-    minutes_from_nice: int  # door to door is longer; this only orders hubs
-
-
-HUB_CITIES = (
-    HubCity("Nice", frozenset({"NCE"}), 0),
-    HubCity("Geneva", frozenset({"GVA"}), 65),
-    HubCity("Lyon", frozenset({"LYS"}), 70),
-    HubCity("Zurich", frozenset({"ZRH"}), 75),
-    HubCity("Munich", frozenset({"MUC"}), 85),
-    HubCity("Rome", frozenset({"FCO"}), 85),
-    HubCity("Barcelona", frozenset({"BCN"}), 85),
-    HubCity("Paris", frozenset({"CDG", "ORY"}), 95),
-    HubCity("Frankfurt", frozenset({"FRA"}), 105),
-    HubCity("Brussels", frozenset({"BRU"}), 105),
-    HubCity("Vienna", frozenset({"VIE"}), 105),
-    HubCity("Madrid", frozenset({"MAD"}), 120),
-    HubCity("Amsterdam", frozenset({"AMS"}), 125),
-    HubCity("London", frozenset({"LHR", "LGW"}), 125),
-    HubCity("Copenhagen", frozenset({"CPH"}), 140),
-    HubCity("Marseille", frozenset({"MRS"}), 155),  # train
-    HubCity("Lisbon", frozenset({"LIS"}), 165),
-    HubCity("Dublin", frozenset({"DUB"}), 165),
-    HubCity("Istanbul", frozenset({"IST"}), 170),
-    HubCity("Milan", frozenset({"MXP", "LIN"}), 290),  # train; no regular flight
-)
-"""Approximate travel time from Nice to each hub city, by the usual nonstop
-flight or train. Fixed, so hubs keep their order across days and alerts. A hub
-that isn't here sorts last in its tier."""
 
 CABINS_BEST_FIRST = (Cabin.FIRST, Cabin.BUSINESS, Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY)
 
 
-_CITY_OF = {airport: hub for hub in HUB_CITIES for airport in hub.airports}
-_MINUTES_FROM_NICE = {hub.city: hub.minutes_from_nice for hub in HUB_CITIES}
-
-
 def group_by_day(
-    proposals: Sequence[Proposal], history: AlertHistory, now: datetime
+    proposals: Sequence[Proposal], history: AlertHistory, now: datetime, brief: Brief
 ) -> tuple[DayView, ...]:
     """Days in date order, hubs in each day in the order above, lines in each
     hub by cabin and then points per seat. Change labels are the ones the
@@ -146,32 +112,41 @@ def group_by_day(
         DayView(
             day=day,
             hubs=tuple(
-                _hub(city, found, history, now)
-                for city, found in sorted(hubs.items(), key=lambda h: _hub_order(*h))
+                _hub(city, found, history, now, brief)
+                for city, found in sorted(hubs.items(), key=lambda h: _hub_order(*h, brief))
             ),
         )
         for day, hubs in sorted(by_day.items())
     )
 
 
-def _hub_order(city: str, proposals: list[Proposal]) -> tuple:
-    """Hubs offering premium economy (or better) on any flight first, then
-    by the fixed travel time from Nice. Hubs the table doesn't know come
-    last in their tier, by name."""
-    above_economy = any(
-        c.cabin != Cabin.ECONOMY for p in proposals for c in p.choices
+def _hub_order(city: str, proposals: list[Proposal], brief: Brief) -> tuple:
+    """Hubs where some Booking Group gets its first-choice cabin first, then
+    the Brief's origin city (home), then by distance from the origin. Hubs
+    whose distance isn't known come last in their tier, by name. A Brief
+    where every group's first choice is economy has one tier."""
+    first = {g.label: g.acceptable_cabins[0] for g in brief.booking_groups}
+    first_choice = any(
+        first.get(c.booking_group) == c.cabin for p in proposals for c in p.choices
     )
-    minutes = _MINUTES_FROM_NICE.get(city)
-    return (not above_economy, minutes is None, minutes or 0, city)
+    km = _km_from_origin(proposals, brief)
+    home = city == city_of(brief.origin)
+    return (not first_choice, not home, km is None, km or 0, city)
 
 
-def city_of(airport: str) -> str:
-    hub = _CITY_OF.get(airport)
-    return hub.city if hub else airport
+def _km_from_origin(proposals: list[Proposal], brief: Brief) -> float | None:
+    known = [
+        km for p in proposals if (km := km_between(brief.origin, p.origin)) is not None
+    ]
+    return min(known, default=None)
 
 
 def _hub(
-    city: str, proposals: list[Proposal], history: AlertHistory, now: datetime
+    city: str,
+    proposals: list[Proposal],
+    history: AlertHistory,
+    now: datetime,
+    brief: Brief,
 ) -> HubView:
     ordered = sorted(proposals, key=_line_order)
     lines = tuple(_line(p, history, now) for p in ordered)
@@ -179,7 +154,8 @@ def _hub(
     return HubView(
         city=city,
         airports=tuple(sorted({p.origin for p in proposals})),
-        minutes_from_nice=_MINUTES_FROM_NICE.get(city),
+        home=city == city_of(brief.origin),
+        from_city=city_of(brief.origin),
         getting_there=steps,
         cost_per_person=_total([s.cost_per_person for s in steps]),
         best=_best(proposals),

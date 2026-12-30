@@ -74,8 +74,9 @@ class BriefDraft:
     origin_reach: Reach | None = None
     destination_reach: Reach | None = None
     preferences: tuple[str, ...] = ()
-    # Words the Planner used for other airports ("another European hub") that
-    # have no usable airports yet, by Reach field. Each is asked about.
+    # Words the Planner used for other airports ("another European hub", "a
+    # bigger airport nearby") that have no usable airports yet, by Reach
+    # field. Each is asked about.
     reach_words: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -341,7 +342,7 @@ the Planner's exact words in the new message that give the value.
   before anything runs, so propose them rather than leaving the Reach out.
   An airport the trip would reach from the starting point before the award
   flight is origin_reach ("from another European hub" when the trip starts in
-  Nice). An airport the award flight lands at before connecting on to the
+  Nice, "or from Seattle" when it starts in Portland). An airport the award flight lands at before connecting on to the
   destination is destination_reach ("fly into another US hub and connect to
   LA"). If you can't name airports, list the words under "vague" with the
   Reach field; never drop them.
