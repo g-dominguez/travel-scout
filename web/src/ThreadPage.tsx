@@ -12,7 +12,7 @@ const firstTab = (): Tab => {
   return query.has("day") || query.has("hub") ? "proposals" : "chat";
 };
 
-export function ThreadPage({ threadId }: { threadId: string }) {
+export function ThreadPage({ threadId, back }: { threadId: string; back: () => void }) {
   const [thread, setThread] = useState<Thread>();
   const [tab, setTab] = useState<Tab>(firstTab);
   const [error, setError] = useState<string>();
@@ -64,6 +64,16 @@ export function ThreadPage({ threadId }: { threadId: string }) {
   const hasBrief = thread.approved_version !== null || thread.pending_version !== null;
   return (
     <main className="page thread">
+      <a
+        className="back"
+        href="/"
+        onClick={(e) => {
+          e.preventDefault();
+          back();
+        }}
+      >
+        ← All Briefs
+      </a>
       <h1>{thread.title}</h1>
       <p className="budget">
         <span className={`status status-${thread.status.replace(/ /g, "-")}`}>
