@@ -4,6 +4,7 @@ same flight. Apart from the decider so the grouping can read it too."""
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal, unnumbered_flight
@@ -48,6 +49,18 @@ class AlertedFlight:
 
 
 @dataclass(frozen=True)
+class CashEmailed:
+    """What a Cash Brief's last cash email said, for the next check to
+    compare against."""
+
+    on: date  # the UTC day it was sent
+    # The cheapest first-choice-cabin fare in USD, for the whole party, then;
+    # None when there was none. Set without an email when one first appears.
+    cheapest: Decimal | None
+    under_limit: bool = False  # a fare at or under the Cash Limit was emailed
+
+
+@dataclass(frozen=True)
 class AlertHistory:
     """What a Brief has been alerted about so far."""
 
@@ -56,3 +69,4 @@ class AlertHistory:
     last_summary: datetime | None = None
     alerts_since_summary: int = 0  # Proposals alerted since the last summary
     questions_emailed: frozenset[int] = frozenset()  # Stretch question numbers
+    cash: CashEmailed | None = None  # a Cash Brief's, once it has been emailed
