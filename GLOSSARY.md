@@ -11,7 +11,7 @@ The agreed, written description of what the agent is looking for, with the limit
 _Avoid_: Request, search, query, trip
 
 **Cash Brief**:
-A Brief for cash fares rather than award seats: one way, from an airport, a few airports or a whole city, to the same, for a set number of Travelers who all fly the same flights in one list of Acceptable Cabins. It has a Cash Limit but no Points Limit, Booking Groups, Reach or Positioning. A round trip is two Cash Briefs.
+A Brief for cash fares rather than award seats: one way, from an airport, a few airports or a whole city, to the same, for a set number of Travelers who all fly the same flights in one list of Acceptable Cabins. It may have a Cash Limit (optional) but has no Points Limit, Booking Groups, Reach or Positioning. A round trip is two Cash Briefs.
 _Avoid_: Cash search, fare watch, cash alert
 
 **Proposal**:
@@ -27,7 +27,7 @@ The most points you're willing to spend per seat, not for the whole booking, set
 _Avoid_: Budget, ceiling, max points total
 
 **Cash Limit**:
-The most cash you're willing to spend for all Travelers combined, covering award taxes and fees plus estimated Positioning, or in a Cash Brief, the fare. Unlike the Points Limit it can bend: going over it flags a Proposal rather than ruling it out.
+The most cash you're willing to spend for all Travelers combined, covering award taxes and fees plus estimated Positioning, or in a Cash Brief, the fare. Unlike the Points Limit it can bend: going over it flags a Proposal rather than ruling it out. Required in an award Brief, optional in a Cash Brief.
 _Avoid_: Budget, cash budget
 
 **Stretch**:

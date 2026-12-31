@@ -1249,7 +1249,7 @@ class Engine:
         return self._ask_or_show_card(
             thread_id,
             thread,
-            asks=with_vague_words(cash_chat.missing(draft), vague),
+            asks=with_vague_words(cash_chat.asks(draft, vague), vague),
             changed=changed,
             text=text,
             make_brief=lambda: cash_chat.brief_from(draft, thread.owner_id),

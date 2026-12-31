@@ -266,9 +266,7 @@ def _validate_cash(brief: CashBrief) -> list[str]:
     for cabin in dict.fromkeys(brief.acceptable_cabins):
         if brief.acceptable_cabins.count(cabin) > 1:
             reasons.append(f"{cabin.value} is listed twice in Acceptable Cabins")
-    if brief.cash_limit_usd is None:
-        reasons.append("No Cash Limit")
-    elif brief.cash_limit_usd < 0:
+    if brief.cash_limit_usd is not None and brief.cash_limit_usd < 0:
         reasons.append(f"Cash Limit is negative ({_usd(brief.cash_limit_usd)})")
     if brief.max_stops is not None and brief.max_stops < 0:
         reasons.append(f"Max stops is negative ({brief.max_stops})")

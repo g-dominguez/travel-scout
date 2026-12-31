@@ -55,7 +55,8 @@ class CashDraft:
 
 
 def missing(draft: CashDraft) -> list[Ask]:
-    """Every required value not given yet, in the order the thread asks."""
+    """Every required value not given yet, in the order the thread asks. The
+    Cash Limit is optional, so it isn't one."""
     found = []
     for name in ("origin", "leave_no_earlier_than", "destination", "arrive_by"):
         if name in draft.place_words:
@@ -66,7 +67,16 @@ def missing(draft: CashDraft) -> list[Ask]:
         found.append(Ask("travelers"))
     if not draft.acceptable_cabins:
         found.append(Ask("acceptable_cabins"))
-    if draft.cash_limit_usd is None:
+    return found
+
+
+def asks(draft: CashDraft, vague: list[dict] = ()) -> list[Ask]:
+    """What the thread asks: every required value not given yet, then the
+    Cash Limit if the Planner hinted at one in vague words ("cheap") without
+    giving it. That is asked once; a reply that gives none leaves it out."""
+    found = missing(draft)
+    hinted = any(entry.get("field") == "cash_limit" for entry in vague)
+    if hinted and draft.cash_limit_usd is None:
         found.append(Ask("cash_limit"))
     return found
 
@@ -184,7 +194,8 @@ the Planner's exact words that give the value.
 - {"field": "acceptable_cabins",
    "value": ["economy" | "premium economy" | "business" | "first", ...]}
   Cabins everyone will fly in, most preferred first.
-- {"field": "cash_limit", "value": US dollars for all Travelers}
+- {"field": "cash_limit", "value": US dollars for all Travelers | null}
+  Optional. null only when the Planner says there's no limit ("no limit").
 - {"field": "max_stops", "value": n}  "nonstop" is 0.
 - {"field": "airlines", "value": ["IATA airline code" | "ONEWORLD" |
    "SKYTEAM" | "STAR_ALLIANCE", ...]}  Only these airlines or alliances.
@@ -205,7 +216,7 @@ QUESTIONS = {
     "infants on a lap?",
     "acceptable_cabins": "Which cabins will you fly in, in order of preference?",
     "cash_limit": "What's the most you'd pay in cash for everyone together? "
-    "Fares over it are flagged, not dropped.",
+    'Fares over it are flagged, not dropped. Say "no limit" if there isn\'t one.',
 }
 PLACE_QUESTIONS = {
     "origin": 'Which airports do you mean by "{about}" for the start?',
@@ -250,11 +261,19 @@ _ALLIANCES = {
 }
 
 
+_NO_LIMIT = re.compile(
+    r"\b(no (cash |price )?(limit|cap|max|maximum|budget)|unlimited|any price)\b"
+)
+
+
 def _stated(entry: dict, message: str) -> bool:
     """Whether the message holds the entry's quote and, for a number or
-    date, a number in it (or words such as "nonstop" that give one)."""
+    date, a number in it (or words such as "nonstop" that give one). A Cash
+    Limit taken away needs words such as "no limit" in its quote."""
     if not stated(entry, message, numeric=frozenset()):
         return False
+    if entry.get("field") == "cash_limit" and entry.get("value") is None:
+        return bool(_NO_LIMIT.search(normal(str(entry["quote"]))))
     if stated(entry, message, numeric=_NUMERIC):
         return True
     words = _WORDS_FOR_A_NUMBER.get(entry.get("field"))
@@ -382,7 +401,7 @@ def _apply(draft: CashDraft, entry: dict) -> CashDraft:
         cabins = tuple(dict.fromkeys(Cabin(v) for v in value))
         return replace(draft, acceptable_cabins=cabins or None)
     if name == "cash_limit":
-        return replace(draft, cash_limit_usd=whole(value))
+        return replace(draft, cash_limit_usd=None if value is None else whole(value))
     if name == "max_stops":
         return replace(draft, max_stops=whole(value))
     if name == "airlines":
