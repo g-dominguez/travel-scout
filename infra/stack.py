@@ -10,13 +10,19 @@ jobs that call the Engine.
 Each job is one Lambda with its own role, granted only what its Engine
 operation touches. The seats.aero and Firecrawl keys stay in Secrets Manager;
 the Lambdas get the secret names and read the values at run time.
+
+Every resource carries COST_TAG, so Cost Explorer can show how much of the
+account's spend is Scout's (issue #73). The model is called through an
+application inference profile that carries it too. The spend cap itself
+still counts the whole account.
 """
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from aws_cdk import Annotations, CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import Annotations, CfnOutput, Duration, RemovalPolicy, Stack, Tags
+from aws_cdk import aws_bedrock as bedrock
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
@@ -47,6 +53,10 @@ SOURCE = Path(__file__).resolve().parent.parent / "src"
 
 # Cross-Region inference profile IDs start with a geography, e.g. "us.".
 PROFILE_GEOGRAPHIES = ("us", "eu", "apac", "jp", "au", "ca", "us-gov", "global")
+
+# Activated once as a cost allocation tag (docs/deploy.md).
+COST_TAG_KEY = "Project"
+COST_TAG_VALUE = "travel-scout"
 
 
 @dataclass(frozen=True)
@@ -113,6 +123,8 @@ class TravelScoutStack(Stack):
         self, scope: Construct, construct_id: str, *, settings: Settings, **kwargs
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        # Scout's share of the account's costs, in Cost Explorer.
+        Tags.of(self).add(COST_TAG_KEY, COST_TAG_VALUE)
 
         self.table = dynamodb.Table(
             self,
@@ -137,6 +149,8 @@ class TravelScoutStack(Stack):
             self, "FirecrawlApiKey", settings.firecrawl_secret_name
         )
 
+        self.model_profile = self._add_model_profile(settings.model_id)
+
         code = lambda_.Code.from_asset(
             str(SOURCE), exclude=["**/__pycache__", "**/*.pyc", "*.egg-info"]
         )
@@ -146,7 +160,8 @@ class TravelScoutStack(Stack):
             TABLE_VARIABLE: self.table.table_name,
             SEATS_AERO_SECRET_VARIABLE: settings.seats_aero_secret_name,
             FIRECRAWL_SECRET_VARIABLE: settings.firecrawl_secret_name,
-            MODEL_ID_VARIABLE: settings.model_id,
+            # The profile's ARN works wherever a model ID does.
+            MODEL_ID_VARIABLE: self.model_profile.attr_inference_profile_arn,
             PLANNER_EMAIL_VARIABLE: settings.planner_email,
             APP_URL_VARIABLE: settings.app_url or self.web.url,
         }
@@ -195,7 +210,7 @@ class TravelScoutStack(Stack):
             timeout_minutes=10,
             max_wait_minutes=60,
         )
-        self._grant_model(self.pick_searches, settings.model_id)
+        self._grant_model(self.pick_searches)
 
         self.run_searches = job(
             "RunSearches",
@@ -215,7 +230,7 @@ class TravelScoutStack(Stack):
             timeout_minutes=15,
             max_wait_minutes=30,
         )
-        self._grant_model(self.build_proposals, settings.model_id)
+        self._grant_model(self.build_proposals)
         # Positioning tries award flights before cash fares.
         seats_aero_key.grant_read(self.build_proposals)
         firecrawl_key.grant_read(self.build_proposals)
@@ -367,33 +382,54 @@ class TravelScoutStack(Stack):
             )
         )
 
-    def _grant_model(self, function: lambda_.Function, model_id: str) -> None:
-        """InvokeModel (which the Converse API uses) on the configured model.
-        Through an inference profile, the foundation model may be called in
-        any Region the profile routes to, but only through that profile."""
+    def _add_model_profile(self, model_id: str) -> bedrock.CfnApplicationInferenceProfile:
+        """An application inference profile for the configured model: Bedrock
+        bills calls made through it with its tags, which a system-defined
+        profile (the `us.` IDs) can't carry, so the model's cost shows as
+        Scout's. It routes to the same Regions as
+        the profile it copies, or to this Region for a bare model ID. Its
+        name includes the model, so changing the model makes a new profile
+        without a name clash."""
         geography, _, base_model = model_id.partition(".")
-        if geography not in PROFILE_GEOGRAPHIES:
-            function.add_to_role_policy(
-                iam.PolicyStatement(
-                    actions=["bedrock:InvokeModel"],
-                    resources=[
-                        f"arn:{self.partition}:bedrock:{self.region}::foundation-model/{model_id}"
-                    ],
-                )
+        if geography in PROFILE_GEOGRAPHIES:
+            source = (
+                f"arn:{self.partition}:bedrock:{self.region}:{self.account}:"
+                f"inference-profile/{model_id}"
             )
-            return
-        profile_arn = (
-            f"arn:{self.partition}:bedrock:{self.region}:{self.account}:"
-            f"inference-profile/{model_id}"
+            # Calls through it are routed by the system profile it copies.
+            self._model_routes = [source]
+            self._base_model = base_model
+        else:
+            source = f"arn:{self.partition}:bedrock:{self.region}::foundation-model/{model_id}"
+            self._model_routes = []
+            self._base_model = model_id
+        return bedrock.CfnApplicationInferenceProfile(
+            self,
+            "ModelProfile",
+            inference_profile_name="travel-scout-" + model_id.replace(".", "-").replace(":", "-"),
+            # Letters, digits and single separators only (the resource's pattern).
+            description="Travel Scout model calls tagged as Scout costs",
+            model_source=bedrock.CfnApplicationInferenceProfile.InferenceProfileModelSourceProperty(
+                copy_from=source
+            ),
         )
+
+    def _grant_model(self, function: lambda_.Function) -> None:
+        """InvokeModel (which the Converse API uses) on Scout's application
+        inference profile, and on the system-defined profile it copies,
+        which routes its calls (the Bedrock docs grant both). The foundation
+        model may be called in any Region the profile routes to, but only
+        through one of those profiles. The jobs call only Scout's profile:
+        its ARN is the model ID they're given."""
+        through = [self.model_profile.attr_inference_profile_arn, *self._model_routes]
         function.add_to_role_policy(
-            iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=[profile_arn])
+            iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=through)
         )
         function.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["bedrock:InvokeModel"],
-                resources=[f"arn:{self.partition}:bedrock:*::foundation-model/{base_model}"],
-                conditions={"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
+                resources=[f"arn:{self.partition}:bedrock:*::foundation-model/{self._base_model}"],
+                conditions={"StringEquals": {"bedrock:InferenceProfileArn": through}},
             )
         )
 
