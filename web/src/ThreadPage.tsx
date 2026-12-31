@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Message, type Thread } from "./api";
+import { CashProposals } from "./CashProposals";
 import { Composer } from "./Composer";
 import { Proposals } from "./Proposals";
 
@@ -99,14 +100,12 @@ export function ThreadPage({ threadId, back }: { threadId: string; back: () => v
           Chat
         </button>
         <button role="tab" aria-selected={tab === "proposals"} onClick={() => setTab("proposals")}>
-          Proposals <span className="count">{thread.proposals.length}</span>
+          Proposals <span className="count">{proposalCount(thread)}</span>
         </button>
       </div>
       {tab === "proposals" ? (
-        <Proposals
-          threadId={threadId}
-          days={thread.days}
-          picks={thread.picks}
+        <ProposalsTab
+          thread={thread}
           onCallsUsed={(used) => setThread({ ...thread, calls_used_today: used })}
         />
       ) : (
@@ -141,6 +140,18 @@ export function ThreadPage({ threadId, back }: { threadId: string; back: () => v
     </main>
   );
 }
+
+/** A Cash Brief's fares, or an award Brief's Proposals by day and hub. */
+export function ProposalsTab(props: { thread: Thread; onCallsUsed: (used: number) => void }) {
+  const t = props.thread;
+  if (t.cash_days.length > 0) return <CashProposals days={t.cash_days} pick={t.cash_pick} />;
+  return (
+    <Proposals threadId={t.thread_id} days={t.days} picks={t.picks} onCallsUsed={props.onCallsUsed} />
+  );
+}
+
+const proposalCount = (t: Thread) =>
+  t.proposals.length + t.cash_days.reduce((n, d) => n + d.cabins.reduce((m, c) => m + c.proposals.length, 0), 0);
 
 function MessageView(props: {
   message: Message;

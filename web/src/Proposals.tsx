@@ -15,12 +15,12 @@ import {
   type GroupSeats,
   type HubView,
   type LineView,
-  type Money,
   type OpenedProposal,
   type PickView,
   type PicksView,
   type PositioningStep,
 } from "./api";
+import { dayLabel, money } from "./format";
 
 const TOP_LINES = 3;
 
@@ -429,24 +429,6 @@ const CABIN_SHORT: Record<Cabin, string> = {
 function points(n: number): string {
   const k = n / 1000;
   return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
-}
-
-function money(m: Money): string {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: m.currency,
-    maximumFractionDigits: 0,
-  }).format(Number(m.amount));
-}
-
-/** "2027-07-17" -> "Sat, Jul 17". */
-function dayLabel(day: string): string {
-  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
 }
 
 /** A local ISO time, read as written: "2027-07-18T15:20:00" -> "Jul 18, 15:20". */

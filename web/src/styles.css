@@ -140,3 +140,14 @@ textarea { width: 100%; font: inherit; font-size: 16px; padding: 0.6rem; border:
 .trade { margin: 0.35rem 0; text-align: center; font-size: 0.85rem; font-weight: 600; color: #39424c; }
 .cards { list-style: none; padding: 0; margin: 0.25rem 0 0; color: #39424c; }
 .cards li { margin: 0.05rem 0; }
+
+/* Proposals tab for a Cash Brief: fares per cabin */
+.cash-cabin { border-bottom: 1px solid #e3e8ed; padding-bottom: 0.4rem; }
+.cash-cabin-head { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
+.level { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.5rem; border-radius: 1rem; white-space: nowrap; }
+.level-low { background: #dcefdc; color: #1d5e2c; }
+.level-typical { background: #e7ebef; color: #39424c; }
+.level-high { background: #fde2e1; color: #a4161a; }
+.label.over { background: #fde2e1; color: #a4161a; }
+.search-link { display: inline-block; text-decoration: none; }
+.lowest-seen { white-space: nowrap; }

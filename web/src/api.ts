@@ -116,6 +116,43 @@ export type PickView = {
   cards: string[];
 };
 export type PicksView = { picks: PickView[]; trade: string | null };
+// A Cash Brief's Proposals: per departure date, the kept fares per cabin,
+// cheapest first (src/travel_scout/cash_proposals.py).
+export type CashSegment = {
+  airline: string; // IATA code
+  flight_number: string;
+  origin: string;
+  destination: string;
+  departs_at: string | null; // local ISO time, e.g. "2027-05-04T09:00:00"
+  arrives_at: string | null;
+  cabin: string | null; // "economy", "premium_economy", "business" or "first"
+};
+export type CashProposal = {
+  proposal_id: string;
+  on: string; // the departure date
+  cabin: Cabin; // the cabin searched
+  cabin_matches: boolean; // false: Google listed a fare in another cabin
+  price: string; // for the whole party
+  per_person: string;
+  currency: string;
+  over_cash_limit: boolean;
+  stops: number;
+  duration_minutes: number | null;
+  departs_at: string | null;
+  arrives_at: string | null;
+  segments: CashSegment[];
+  price_level: "low" | "typical" | "high" | null;
+  search_url: string; // the Google Flights search
+  seen_at: string;
+  lowest_seen: { price: string; currency: string; on: string } | null;
+  as_of: string | null; // the day seen, when a newer try of its search failed
+};
+export type CashDay = {
+  day: string;
+  cabins: { cabin: Cabin; proposals: CashProposal[] }[]; // first-choice cabin first
+};
+// Cheapest: cabin is set when the pick isn't in the first-choice cabin.
+export type CheapestPick = { proposal_id: string; cabin: string | null };
 export type OpenedProposal = {
   proposal: Proposal;
   rechecked: boolean;
@@ -136,6 +173,8 @@ export type Thread = {
   proposals: Proposal[];
   days: DayView[];
   picks: PicksView;
+  cash_days: CashDay[]; // a Cash Brief's Proposals; empty for an award Brief
+  cash_pick: CheapestPick | null;
 };
 export type ThreadSummary = Pick<Thread, "thread_id" | "title" | "status" | "pending_version">;
 
