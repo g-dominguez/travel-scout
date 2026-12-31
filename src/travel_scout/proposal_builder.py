@@ -2,7 +2,7 @@
 labeled Proposals for a Brief. No model is involved in these rules."""
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -72,14 +72,16 @@ def build_proposals(
 def with_positioning(
     brief: Brief,
     built: BuiltProposals,
-    positioning: Mapping[int, tuple[PositioningPart, ...]],
+    positioning: Mapping[int, Sequence[tuple[PositioningPart, ...]]],
 ) -> BuiltProposals:
     """The Proposals with their Positioning added, keyed by place in
-    `built.proposals`. Labels and Cash Limit status now count it, and a
-    Proposal beaten on both points and cash, Positioning included, is dropped."""
+    `built.proposals`: one Proposal for each way to do it given. Labels and
+    Cash Limit status now count it, and a Proposal beaten on both points and
+    cash, Positioning included, is dropped."""
     proposals = [
-        _labeled(brief, replace(p, positioning=positioning.get(i, p.positioning)))
+        _labeled(brief, replace(p, positioning=parts))
         for i, p in enumerate(built.proposals)
+        for parts in positioning.get(i, (p.positioning,))
     ]
     kept = [p for p in proposals if not any(_beats(o, p) for o in proposals)]
     return BuiltProposals(tuple(sorted(kept, key=_order)), built.warnings)

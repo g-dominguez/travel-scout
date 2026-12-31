@@ -332,6 +332,25 @@ def test_a_hub_header_says_how_to_get_there_from_nice_and_the_cost_per_person():
     assert "▸ NICE\n   leave from home\n" in email.body
 
 
+def test_the_award_and_cash_versions_of_a_flight_each_say_how_the_hop_is_paid():
+    # The same made-up flight from Paris, reached by a $300 fare or by an
+    # award at 10,000 points and $5 a seat.
+    in_cash = PositioningPart(PartKind.FLIGHT, "NCE", "CDG", JUL_18, usd("300"))
+    seats = GroupChoice(
+        booking_group="Ana & Ben", cabin=Y, program="aeroplan",
+        points_per_seat=10_000, taxes_per_seat=usd("5"), seats=6,
+    )
+    with_points = replace(in_cash, cost=usd("30"), labels=("award",), choices=(seats,))
+
+    [email] = decide([
+        proposal(origin="CDG", at="16:00", positioning=(in_cash,)),
+        proposal(origin="CDG", at="16:00", positioning=(with_points,)),
+    ]).emails
+
+    assert "· award hop NCE to CDG" in email.body
+    assert "· cash hop NCE to CDG" in email.body
+
+
 def test_a_hub_header_says_when_the_price_to_get_there_is_unknown():
     by_train = (PositioningPart(PartKind.TRAIN, "NCE", "CDG", JUL_18, None),)
 

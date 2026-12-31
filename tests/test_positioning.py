@@ -18,7 +18,8 @@ from travel_scout.fakes import (
 )
 from travel_scout.money import Money
 from travel_scout.ports import AwardSearch, AwardSeat, Fare, FoundSeats, Price
-from travel_scout.proposal import PartKind
+from travel_scout.alert_history import flight_key
+from travel_scout.proposal import PartKind, proposal_id
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import PE, Y, europe_brief
@@ -244,32 +245,164 @@ def test_a_train_the_day_before_is_an_estimate_with_sources_plus_an_extra_night(
     assert (stay.kind, stay.nights, stay.cost) == (PartKind.STAY, 1, usd("610"))
 
 
-def test_a_positioning_flight_is_tried_as_an_award_first():
-    positioning_award = award(
+def award_to_lax(points_per_seat=12_500, taxes="6") -> list[AwardSeat]:
+    """A made-up award flight from JFK on to LAX on July 18, after the
+    award flight to New York lands."""
+    return award(
         origin="JFK", destination="LAX", flight_numbers="XX9",
         departs_at="2027-07-18T19:00:00", arrives_at="2027-07-18T22:00:00",
-        points_per_seat=12_500, taxes_per_seat=usd("6"),
+        points_per_seat=points_per_seat, taxes_per_seat=usd(taxes),
     )
-    prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
-        fare("700", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+
+
+def cash_to_lax(usd_total: str) -> FakePositioningPrices:
+    return FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
+        fare(usd_total, "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
+
+
+def test_a_cash_fare_and_an_award_on_the_same_day_make_one_proposal_each():
     world = World(
-        award(), prices, replies=[end_by_flight()],
-        award_source=FakeAwardSource(positioning_award),
+        award(), cash_to_lax("700"), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award_to_lax()),
+    )
+
+    proposals = world.run()
+
+    by_kind = {("award" in p.positioning[0].labels): p for p in proposals}
+    assert len(proposals) == 2 and set(by_kind) == {True, False}
+    paid_with_points, paid_in_cash = by_kind[True], by_kind[False]
+    leg = paid_with_points.positioning[0]
+    assert "separate tickets" in leg.labels and leg.flight_numbers == "XX9"
+    assert leg.cost == usd("36")  # 6 x $6 taxes
+    # 4 x 55,000 + 2 x 30,000 on the award flight, 4 x 12,500 + 2 x 30,000 to LAX
+    assert leg.points == 110_000
+    assert (paid_with_points.points, paid_with_points.cash) == (390_000, usd("636"))
+    assert (paid_in_cash.points, paid_in_cash.cash) == (280_000, usd("1300"))
+    [search] = world.engine.search_record(world.brief_id)
+    assert search.search.route == "JFK to LAX"
+    assert search.search.first_date == search.search.last_date == JULY_18
+
+
+def test_an_award_hop_costing_more_points_and_more_cash_is_dropped():
+    world = World(
+        award(), cash_to_lax("700"), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award_to_lax(taxes="200")),
     )
 
     [proposal] = world.run()
 
-    [part] = proposal.positioning
-    assert "award" in part.labels and "separate tickets" in part.labels
-    assert part.flight_numbers == "XX9"
-    assert part.cost == usd("36")  # 6 x $6 taxes
-    # 4 x 55,000 + 2 x 30,000 on the award flight, 4 x 12,500 + 2 x 30,000 to LAX
-    assert part.points == 110_000
-    assert proposal.points == 280_000 + 110_000
-    assert not [c for c in prices.calls if c[0] == "flight_fares"]
-    [search] = world.engine.search_record(world.brief_id)
-    assert search.search.route == "JFK to LAX"
-    assert search.search.first_date == search.search.last_date == JULY_18
+    [leg] = proposal.positioning
+    assert "award" not in leg.labels
+    assert proposal.cash == usd("1300")
+
+
+def test_with_only_an_award_hop_there_is_one_proposal():
+    world = World(
+        award(), FakePositioningPrices(), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award_to_lax()),
+    )
+
+    [proposal] = world.run()
+
+    [leg] = proposal.positioning
+    assert "award" in leg.labels
+
+
+def test_the_award_and_cash_versions_have_their_own_id_and_flight_key():
+    world = World(
+        award(), cash_to_lax("700"), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award_to_lax()),
+    )
+
+    first, second = world.run()
+
+    assert proposal_id(first) != proposal_id(second)
+    assert flight_key(first) != flight_key(second)
+
+
+def test_opening_the_award_hop_version_rechecks_its_seats_and_keeps_the_hop():
+    world = World(
+        award(), cash_to_lax("700"), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award() + award_to_lax()),
+    )
+    [paid_with_points] = [p for p in world.run() if "award" in p.positioning[0].labels]
+
+    opened = world.engine.open_proposal(world.brief_id, proposal_id(paid_with_points))
+
+    assert opened.note == "Seats rechecked just now, using 1 of this Brief's calls today."
+    assert opened.proposal.proposal_id == proposal_id(paid_with_points)
+
+
+def both_ends_paid_either_way(start_award_taxes: str) -> World:
+    """A made-up award flight Rome to New York, with a cash fare and an
+    award both on the way from Nice to Rome and on from New York to LAX."""
+    to_rome = award(
+        origin="NCE", destination="FCO", flight_numbers="XX7",
+        departs_at="2027-07-18T04:00:00", arrives_at="2027-07-18T05:30:00",
+        points_per_seat=7_500, taxes_per_seat=usd(start_award_taxes),
+    )
+    prices = FakePositioningPrices(fares={
+        ("NCE", "FCO", JULY_18): [fare("300", "2027-07-18T04:00:00", "2027-07-18T05:30:00")],
+        ("JFK", "LAX", JULY_18): [fare("700", "2027-07-18T19:00:00", "2027-07-18T22:00:00")],
+    })
+    flight = {"by": "flight", "on": "2027-07-18"}
+    return World(
+        award(origin="FCO"), prices,
+        replies=[picks({"proposal": 1, "start": flight, "end": flight})],
+        award_source=FakeAwardSource(to_rome + award_to_lax()),
+    )
+
+
+def paid(proposal) -> tuple[str, ...]:
+    return tuple(
+        "award" if "award" in part.labels else "cash"
+        for part in proposal.positioning
+        if part.kind == PartKind.FLIGHT
+    )
+
+
+def test_with_both_ends_paid_either_way_there_are_four_versions():
+    world = both_ends_paid_either_way(start_award_taxes="5")
+
+    proposals = world.run()
+
+    assert sorted(paid(p) for p in proposals) == [
+        ("award", "award"), ("award", "cash"), ("cash", "award"), ("cash", "cash"),
+    ]
+    assert len({proposal_id(p) for p in proposals}) == 4
+    assert len({flight_key(p) for p in proposals}) == 4
+
+
+def test_with_both_ends_split_a_version_beaten_on_points_and_cash_is_dropped():
+    # The award to Rome costs 6 x $60 in taxes, more than the $300 fare.
+    world = both_ends_paid_either_way(start_award_taxes="60")
+
+    proposals = world.run()
+
+    assert sorted(paid(p) for p in proposals) == [("cash", "award"), ("cash", "cash")]
+
+
+def test_an_award_hop_skipped_for_the_call_budget_leaves_the_cash_version(caplog):
+    world = World(
+        award(), cash_to_lax("700"), replies=[end_by_flight()],
+        award_source=FakeAwardSource(award_to_lax()), leg_calls_a_day=0,
+    )
+
+    [proposal] = world.run()
+
+    assert paid(proposal) == ("cash",)
+    [summary] = [line for line in warnings(caplog) if "incomplete" in line]
+    assert "leg lookups skipped for the call budget" in summary
+
+
+def test_a_proposal_without_positioning_keeps_its_id_and_flight_key():
+    world = World(award(destination="LAX"), replies=[])
+
+    [proposal] = world.run()
+
+    # As before Positioning flights were told apart by how they are paid.
+    assert proposal_id(proposal) == "444d9b3dfa5a"
+    assert flight_key(proposal) == ("NCE", "LAX", JULY_18, "XX100", "2027-07-18T10:00:00")
 
 
 def test_an_award_positioning_flight_is_not_searched_once_the_calls_are_spent():

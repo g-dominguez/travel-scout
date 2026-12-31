@@ -295,7 +295,22 @@ def proposal_id(proposal: Proposal) -> str:
         # Without flight numbers, flights on different programs or airlines
         # can't be told apart otherwise (as the builder groups them).
         parts += [*unnumbered_flight(p)]
+    if paid := positioning_paid(p):
+        parts.append(paid)
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
+
+
+def positioning_paid(proposal: Proposal) -> str | None:
+    """How each Positioning flight is paid, e.g. "NCE to FCO cash, JFK to
+    LAX award", which tells apart the versions of a Proposal built for each
+    way to pay. None without Positioning flights. A flight with no price
+    counts as cash: an award is only used when one was found."""
+    flights = [
+        f"{part.origin} to {part.destination} {'award' if part.choices else 'cash'}"
+        for part in proposal.positioning
+        if part.kind == PartKind.FLIGHT
+    ]
+    return ", ".join(flights) or None
 
 
 def unnumbered_flight(proposal: Proposal) -> tuple[str, str]:

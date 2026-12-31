@@ -3,8 +3,8 @@ journey (ADR 0004).
 
 The model only chooses which Positioning to price: by flight or by train,
 and on which day. Everything else is plain code: the days allowed, the
-4-hour minimum layover for separate tickets, extra nights, award seats
-before cash fares, and saved prices.
+4-hour minimum layover for separate tickets, extra nights, pricing a
+Positioning flight both as an award and in cash, and saved prices.
 """
 
 import json
@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import Enum
+from itertools import product
 
 from travel_scout.brief import Brief
 from travel_scout.money import Money
@@ -273,16 +274,17 @@ class PositioningPricer:
         self._partners = transfer_partners
         self._travelers = sum(len(g.travelers) for g in brief.booking_groups)
 
-    def parts(self, proposal: Proposal, picks: Picks) -> tuple[PositioningPart, ...]:
-        """The Positioning for one Proposal, in travel order."""
-        parts: list[PositioningPart] = []
-        if picks.start:
-            parts += self._start(proposal, picks.start)
-        if picks.end:
-            parts += self._end(proposal, picks.end)
-        return tuple(parts)
+    def options(
+        self, proposal: Proposal, picks: Picks
+    ) -> tuple[tuple[PositioningPart, ...], ...]:
+        """Each way to do the Positioning for one Proposal, parts in travel
+        order. A flight end that can be paid either way, with an award or a
+        cash fare, splits it in two; with both ends split, four ways."""
+        start = self._start(proposal, picks.start) if picks.start else [[]]
+        end = self._end(proposal, picks.end) if picks.end else [[]]
+        return tuple(tuple(a + b) for a, b in product(start, end))
 
-    def _start(self, proposal: Proposal, pick: Pick) -> list[PositioningPart]:
+    def _start(self, proposal: Proposal, pick: Pick) -> list[list[PositioningPart]]:
         origin, destination = self._brief.origin, proposal.origin
         award_day = proposal.departs_on
         award_leaves = _local(proposal.departs_at)
@@ -298,19 +300,22 @@ class PositioningPricer:
             return award_leaves is not None and arrives + MIN_LAYOVER <= award_leaves
 
         if pick.by == By.TRAIN:
-            leg, day = self._train(origin, destination, pick), pick.on
+            legs = [(self._train(origin, destination, pick), pick.on)]
         else:
             days = [pick.on]
             if pick.on == award_day and pick.on - timedelta(days=1) >= (
                 self._brief.leave_no_earlier_than
             ):
                 days.append(pick.on - timedelta(days=1))
-            leg, day = self._first_flight(origin, destination, days, fits)
-        nights = (award_day - day).days
-        stay = [self._stay(destination, day, nights)] if nights > 0 else []
-        return [leg, *stay]
+            legs = self._flights(origin, destination, days, fits)
+        ways = []
+        for leg, day in legs:
+            nights = (award_day - day).days
+            stay = [self._stay(destination, day, nights)] if nights > 0 else []
+            ways.append([leg, *stay])
+        return ways
 
-    def _end(self, proposal: Proposal, pick: Pick) -> list[PositioningPart]:
+    def _end(self, proposal: Proposal, pick: Pick) -> list[list[PositioningPart]]:
         origin, destination = proposal.destination, self._brief.destination
         landed_on = arrival_day(proposal)
         award_lands = _local(proposal.arrives_at)
@@ -326,39 +331,50 @@ class PositioningPricer:
             return award_lands is not None and award_lands + MIN_LAYOVER <= leaves
 
         if pick.by == By.TRAIN:
-            leg, day = self._train(origin, destination, pick), pick.on
+            legs = [(self._train(origin, destination, pick), pick.on)]
         else:
             _, last = end_days(self._brief, proposal)
             days = [pick.on]
             if pick.on == landed_on and pick.on + timedelta(days=1) <= last:
                 days.append(pick.on + timedelta(days=1))
-            leg, day = self._first_flight(origin, destination, days, fits)
-        nights = (day - landed_on).days
-        stay = [self._stay(origin, landed_on, nights)] if nights > 0 else []
-        return [*stay, leg]
+            legs = self._flights(origin, destination, days, fits)
+        ways = []
+        for leg, day in legs:
+            nights = (day - landed_on).days
+            stay = [self._stay(origin, landed_on, nights)] if nights > 0 else []
+            ways.append([*stay, leg])
+        return ways
 
-    def _first_flight(
+    def _flights(
         self, origin: str, destination: str, days: list[date], fits
-    ) -> tuple[PositioningPart, date]:
-        """The first of the days with a flight that fits: an award if every
-        Booking Group can book one, else the cheapest cash fare. With none,
-        the price is marked as a failed lookup if a cash lookup failed, since
-        it might have found one."""
+    ) -> list[tuple[PositioningPart, date]]:
+        """The cheapest cash fare on the first of the days with one that
+        fits, and an award, if every Booking Group can book one, on the first
+        of the days with one that fits. With neither, one flight with no
+        price, marked as a failed lookup if a cash lookup failed, since it
+        might have found one."""
+        found: list[tuple[PositioningPart, date]] = []
         failed = False
         for day in days:
-            part = self._award_flight(origin, destination, day, fits)
-            if part is None:
-                try:
-                    part = self._cash_flight(origin, destination, day, fits)
-                except PositioningPriceError:
-                    failed = True
+            try:
+                part = self._cash_flight(origin, destination, day, fits)
+            except PositioningPriceError:
+                failed, part = True, None
             if part is not None:
-                return part, day
+                found.append((part, day))
+                break
+        for day in days:
+            part = self._award_flight(origin, destination, day, fits)
+            if part is not None:
+                found.append((part, day))
+                break
+        if found:
+            return found
         missing = PositioningPart(
             PartKind.FLIGHT, origin, destination, days[0], cost=None,
             labels=(SEPARATE_TICKETS,), lookup_failed=failed,
         )
-        return missing, days[0]
+        return [(missing, days[0])]
 
     def _award_flight(self, origin, destination, day, fits) -> PositioningPart | None:
         seats = [

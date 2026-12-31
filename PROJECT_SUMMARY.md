@@ -45,7 +45,7 @@ Written through a chat thread: the Planner's prompt, then follow-up questions on
 
 1. **Plan (agent, once a day):** reviews what's been found and searched, and picks the day's searches: airports within the Reach, dates, hubs and **Transfer Partners**.
 2. **Search (plain code, no model):** runs those searches through the day, within 600 seats.aero calls a day for all Briefs.
-3. **Build Proposals (agent, only when results change):** puts flights together for every Booking Group and adds Positioning on both ends. Positioning flights (like NYC → LAX) are tried as awards first, then priced in cash from Google Flights. Stays are priced from Booking.com. Trains are estimated by web search and labeled as estimates, with source links. Prices are saved and reused: fares and stays for 24 hours, train estimates for 7 days.
+3. **Build Proposals (agent, only when results change):** puts flights together for every Booking Group and adds Positioning on both ends. Positioning flights (like NYC → LAX) are priced both as awards and in cash from Google Flights; when both are found, the award flight gets one Proposal for each, and one beaten on both points and cash is dropped. Stays are priced from Booking.com. Trains are estimated by web search and labeled as estimates, with source links. Prices are saved and reused: fares and stays for 24 hours, train estimates for 7 days.
 
 **Guardrails:**
 - It never books or transfers points.

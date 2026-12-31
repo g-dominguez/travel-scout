@@ -3,7 +3,7 @@ the award flight leaves, then by hub city, then one line per flight.
 The grouping and order live here so the two can't disagree."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from itertools import takewhile
@@ -43,7 +43,7 @@ class LineView:
     arrives_at: str | None  # local ISO time where the award flight lands
     lands_in: str  # the airport the award flight lands at
     onward: tuple["PositioningStep", ...]  # from there to the Brief's destination; () if none
-    labels: tuple[str, ...]  # e.g. "stretched"
+    labels: tuple[str, ...]  # e.g. "stretched", "award hop NCE to LHR"
     change: str | None  # what the last alert email said: "New", "price dropped", ...
     groups: tuple[GroupSeats, ...]  # one per Booking Group, in the Brief's order
     seats: tuple[str, ...]  # seats left per cabin and program, e.g. "economy, aeroplan: 6 left, need 6"
@@ -108,11 +108,12 @@ def group_by_day(
     by_day: dict[date, dict[str, list[Proposal]]] = {}
     for p in proposals:
         by_day.setdefault(p.departs_on, {}).setdefault(city_of(p.origin), []).append(p)
+    hops = _hops_paid_either_way(proposals)
     return tuple(
         DayView(
             day=day,
             hubs=tuple(
-                _hub(city, found, history, now, brief)
+                _hub(city, found, history, now, brief, hops)
                 for city, found in sorted(hubs.items(), key=lambda h: _hub_order(*h, brief))
             ),
         )
@@ -147,9 +148,10 @@ def _hub(
     history: AlertHistory,
     now: datetime,
     brief: Brief,
+    hops: dict[str, tuple[str, ...]],
 ) -> HubView:
     ordered = sorted(proposals, key=_line_order)
-    lines = tuple(_line(p, history, now) for p in ordered)
+    lines = tuple(_line(p, history, now, hops.get(proposal_id(p), ())) for p in ordered)
     steps = tuple(_step(part, _travelers(ordered[0])) for part in to_hub(ordered[0]))
     return HubView(
         city=city,
@@ -231,7 +233,35 @@ def _line_order(proposal: Proposal) -> tuple:
     return (seats, tuple(c.points_per_seat for c in choices))
 
 
-def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
+def _hops_paid_either_way(proposals: Sequence[Proposal]) -> dict[str, tuple[str, ...]]:
+    """By Proposal ID, e.g. "award hop NCE to LHR": for a flight listed more
+    than once, the Positioning flights paid one way in one version and the
+    other way in another, so the lines can be told apart."""
+    versions: dict[str, list[Proposal]] = {}
+    for p in proposals:
+        versions.setdefault(proposal_id(replace(p, positioning=())), []).append(p)
+    labels: dict[str, tuple[str, ...]] = {}
+    for found in versions.values():
+        if len(found) < 2:
+            continue
+        paid = [{(h.origin, h.destination): h.choices != () for h in _flights(p)} for p in found]
+        differ = {hop for hop in set().union(*paid) if len({kinds.get(hop) for kinds in paid}) > 1}
+        for p, kinds in zip(found, paid):
+            labels[proposal_id(p)] = tuple(
+                f"{'award' if kinds[hop] else 'cash'} hop {hop[0]} to {hop[1]}"
+                for hop in kinds
+                if hop in differ
+            )
+    return labels
+
+
+def _flights(proposal: Proposal) -> list[PositioningPart]:
+    return [part for part in proposal.positioning if part.kind == PartKind.FLIGHT]
+
+
+def _line(
+    proposal: Proposal, history: AlertHistory, now: datetime, hops: tuple[str, ...] = ()
+) -> LineView:
     p = proposal
     last = history.flights.get(flight_key(p))
     was = last.was_points_per_seat if last else {}
@@ -245,7 +275,7 @@ def _line(proposal: Proposal, history: AlertHistory, now: datetime) -> LineView:
         arrives_at=p.arrives_at,
         lands_in=p.destination,
         onward=tuple(_step(part, _travelers(p)) for part in onward(p)),
-        labels=p.labels,
+        labels=p.labels + hops,
         change=last.change if last else None,
         groups=tuple(
             GroupSeats(

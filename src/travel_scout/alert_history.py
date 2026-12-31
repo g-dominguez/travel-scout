@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from travel_scout.money import Money
-from travel_scout.proposal import Proposal, unnumbered_flight
+from travel_scout.proposal import Proposal, positioning_paid, unnumbered_flight
 
 FlightKey = tuple[str, str, date, str | None, str | None]
 
@@ -15,12 +15,16 @@ FlightKey = tuple[str, str, date, str | None, str | None]
 def flight_key(proposal: Proposal) -> FlightKey:
     """What makes two Proposals the same flight. Without flight numbers, the
     program and airlines take their place, as the builder keeps such
-    flights apart by them."""
+    flights apart by them. How each Positioning flight is paid is added, so
+    the award and cash versions of a Proposal are alerted about apart; it
+    goes in the flight's text so histories saved before still load."""
     p = proposal
     flight = p.flight_numbers
     if not flight:
         programs, airlines = unnumbered_flight(p)
         flight = f"no flight numbers: {programs}, airlines {airlines or 'not given'}"
+    if paid := positioning_paid(p):
+        flight = f"{flight}; Positioning {paid}"
     return (p.origin, p.destination, p.departs_on, flight, p.departs_at)
 
 
