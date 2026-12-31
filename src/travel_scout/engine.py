@@ -26,6 +26,7 @@ from travel_scout.brief import (
     validate,
 )
 from travel_scout import cash_searches
+from travel_scout.cash_proposals import CashProposals, cash_proposals
 from travel_scout.cash_allowance import (
     CREDITS_PER_SEARCH,
     DAILY_CASH_CREDITS,
@@ -1325,9 +1326,13 @@ class Engine:
         share = self.call_share(thread_id)
         proposals = self._storage.proposals(thread_id)
         now = self._clock.now()
-        brief = history.versions[approved - 1] if approved is not None else None
-        if not isinstance(brief, Brief):
-            brief = None  # Cash Proposals aren't built yet, so none to show
+        approved_brief = history.versions[approved - 1] if approved is not None else None
+        brief = approved_brief if isinstance(approved_brief, Brief) else None
+        cash = (
+            self._cash_proposals(thread_id, approved_brief)
+            if isinstance(approved_brief, CashBrief)
+            else None
+        )
         return ThreadView(
             thread_id=thread_id,
             owner_id=thread.owner_id,
@@ -1350,7 +1355,23 @@ class Engine:
                 else ()
             ),
             picks=picks_view(proposals, brief, now) if brief is not None else NO_PICKS_VIEW,
+            cash_days=cash.days if cash else (),
+            cash_pick=cash.cheapest if cash else None,
         )
+
+    def _cash_proposals(self, brief_id: str, brief: CashBrief) -> CashProposals:
+        """The Cash Brief's Proposals from its kept results, each marked
+        "as of" its day when a newer try of its search failed."""
+        results = self._storage.cash_results(brief_id)
+        records = []
+        if results:
+            since = min(r.seen_at for r in results)
+            records = [
+                r
+                for r in self._storage.cash_search_records(since=since)
+                if r.brief_id == brief_id
+            ]
+        return cash_proposals(brief, results, records, self._today())
 
     def booked_thread(self, thread_id: str) -> None:
         """The Planner tapped Booked in the thread."""
