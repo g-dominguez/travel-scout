@@ -18,6 +18,7 @@ from travel_scout.ports import (
     ModelError,
     Price,
     SearchPicks,
+    SchedulesError,
     SearchRecord,
     SpendMeterError,
 )
@@ -154,6 +155,31 @@ class FakeSpendMeter:
         if self.failing:
             raise SpendMeterError("made-up outage")
         return self.spent_usd
+
+
+class FakeSchedules:
+    """Whether the busy jobs are on (None until first turned either way).
+    Set `failing` to fail the way an EventBridge outage would. `on_turn_on`
+    and `on_turn_off`, if set, run just before the switch takes effect."""
+
+    def __init__(self, on: bool | None = None) -> None:
+        self.on = on
+        self.failing = False
+        self.on_turn_on = None
+        self.on_turn_off = None
+
+    def turn_on(self) -> None:
+        self._switch(True, self.on_turn_on)
+
+    def turn_off(self) -> None:
+        self._switch(False, self.on_turn_off)
+
+    def _switch(self, on: bool, before) -> None:
+        if self.failing:
+            raise SchedulesError("made-up outage")
+        if before is not None:
+            before()
+        self.on = on
 
 
 class InMemoryFirecrawlCredits:

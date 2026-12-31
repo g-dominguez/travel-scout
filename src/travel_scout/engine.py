@@ -56,6 +56,8 @@ from travel_scout.ports import (
     Outcome,
     PositioningPriceError,
     PositioningPrices,
+    Schedules,
+    SchedulesError,
     SearchPicks,
     SearchRecord,
     SpendMeter,
@@ -168,13 +170,16 @@ class Engine:
         spend_cap_usd: Decimal = MONTHLY_SPEND_CAP_USD,
         repeat_interval: timedelta = REPEAT_INTERVAL,
         leg_calls_a_day: int = LEG_CALLS_A_DAY,
+        schedules: Schedules | None = None,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
         chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
         `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`).
         `repeat_interval` is the least time between identical searches (see
         `REPEAT_INTERVAL`). `leg_calls_a_day` caps connecting-leg award
-        lookups (see `LEG_CALLS_A_DAY`)."""
+        lookups (see `LEG_CALLS_A_DAY`). `schedules` turns the busy jobs on
+        and off; None means they are always on, with nothing to switch."""
+        self._schedules = schedules
         self._leg_calls_a_day = leg_calls_a_day
         self._award_source = award_source
         self._positioning_prices = positioning_prices
@@ -192,11 +197,21 @@ class Engine:
         """Store a new Brief as version 1, not yet approved. Returns its ID."""
         return self._storage.add_brief(BriefHistory(brief))
 
-    def approve(self, brief_id: str, version: int) -> None:
-        """Approve a Brief version so it runs. Raises InvalidBrief if it can't."""
+    def approve(self, brief_id: str, version: int) -> bool:
+        """Approve a Brief version so it runs. Raises InvalidBrief if it can't.
+        Once it is saved, turns the busy jobs on. Returns whether they are on;
+        if not, the approval still counts and the daily check turns them on."""
         history = self._storage.brief(brief_id)
         history.approve(version)
         self._storage.save_brief(brief_id, history)
+        if self._schedules is None:
+            return True
+        try:
+            self._schedules.turn_on()
+        except SchedulesError as e:
+            logger.warning("Turning the jobs on for Brief %s: %s", brief_id, e)
+            return False
+        return True
 
     def booked(self, brief_id: str) -> None:
         """The Planner tapped Booked: the Brief ends and stops searching."""
@@ -297,7 +312,14 @@ class Engine:
         version is approved (or its cards reach different programs): ask the
         model for the day's searches within the calls left today, and keep
         the picks code accepts. Skipped at the spend cap; without current
-        picks the runner searches each Brief's own route."""
+        picks the runner searches each Brief's own route.
+
+        First, the daily check: Briefs past "arrive by" are ended, then the
+        busy jobs are turned off when no Brief is running and on when one is
+        (see `_check_schedules`). Ending a Brief elsewhere turns nothing off;
+        this check does, at 00:05 UTC."""
+        self._end_briefs_past_arrive_by()
+        self._check_schedules()
         if self.spend_cap_reached():
             return
         today = self._today()
@@ -326,6 +348,32 @@ class Engine:
                 reply, brief, day=today, calls_left=calls_left, programs=programs
             )
             self._storage.save_search_picks(brief_id, picks)
+
+    def _check_schedules(self) -> None:
+        """Turns the busy jobs on if a Brief is running, else off. A Brief
+        approved while they go off would find them off, so the running
+        Briefs are read again afterwards. A failure is logged; the next
+        daily check tries again."""
+        if self._schedules is None:
+            return
+        try:
+            running = self.running_brief_ids()
+            if running:
+                self._schedules.turn_on()
+                logger.info("Daily check: %d Brief(s) running; jobs on.", len(running))
+                return
+            self._schedules.turn_off()
+            running = self.running_brief_ids()
+            if running:
+                self._schedules.turn_on()
+                logger.info(
+                    "Daily check: no Brief was running, then %d was approved; jobs on.",
+                    len(running),
+                )
+                return
+            logger.info("Daily check: no Brief running; jobs off.")
+        except SchedulesError as e:
+            logger.warning("Daily check: couldn't turn the jobs on or off: %s", e)
 
     def spend_cap_reached(self) -> bool:
         """Whether this month's spend has reached the cap. A spend that can't
@@ -953,7 +1001,7 @@ class Engine:
             )
         else:
             try:
-                self.approve(thread_id, version)
+                jobs_on = self.approve(thread_id, version)
             except InvalidBrief as refused:
                 reply = self._message(
                     MessageKind.NOT_APPROVED,
@@ -963,9 +1011,14 @@ class Engine:
                 )
             else:
                 share = self.call_share(thread_id)
+                start = (
+                    "Searches start on the next run"
+                    if jobs_on
+                    else "Searches start after the next daily check at 00:05 UTC"
+                )
                 reply = self._message(
                     MessageKind.APPROVED,
-                    f"Version {version} approved. Searches start on the next run, "
+                    f"Version {version} approved. {start}, "
                     f"within this Brief's share of {share.calls_a_day} calls a day.",
                     version=version,
                 )

@@ -32,6 +32,7 @@ from spend_cap import SpendCap
 from travel_scout.aws_spend import DEFAULT_BUDGET_NAME
 from travel_scout.bedrock import DEFAULT_MODEL_ID, MODEL_ID_VARIABLE
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD
+from travel_scout.eventbridge import BUSY_RULES_VARIABLE
 from travel_scout.dynamodb import PARTITION_KEY, SORT_KEY, TABLE_VARIABLE, TTL_ATTRIBUTE
 from travel_scout.hosted import (
     APP_URL_VARIABLE,
@@ -224,14 +225,18 @@ class TravelScoutStack(Stack):
             schedule=events.Schedule.cron(minute="5", hour="0"),
             targets=[targets.LambdaFunction(self.pick_searches, retry_attempts=0)],
         )
-        events.Rule(
+        # The busy jobs' rules: approving a Brief turns them on, and the
+        # daily search picks run turns them off when no Brief is running
+        # (issue #43). PickSearchesDaily is never among them.
+        self.busy_rules: list[events.Rule] = []
+        self.busy_rules.append(events.Rule(
             self,
             "RunSearchesThroughTheDay",
             description="Travel Scout - due searches through the day",
             schedule=events.Schedule.rate(Duration.minutes(settings.search_every_minutes)),
             targets=[targets.LambdaFunction(self.run_searches, retry_attempts=0)],
-        )
-        events.Rule(
+        ))
+        self.busy_rules.append(events.Rule(
             self,
             "BuildProposalsRegularly",
             description="Travel Scout - rebuild Proposals when results change",
@@ -239,7 +244,7 @@ class TravelScoutStack(Stack):
                 Duration.minutes(settings.build_proposals_every_minutes)
             ),
             targets=[targets.LambdaFunction(self.build_proposals, retry_attempts=0)],
-        )
+        ))
 
         self.chat = add_chat(
             self,
@@ -250,6 +255,7 @@ class TravelScoutStack(Stack):
             seats_aero_key=seats_aero_key,
         )
         self.send_alerts = self._add_email(settings, job)
+        self._let_switch_busy_rules()
 
         # --- Spend cap (issue #12) -------------------------------------------
         self.spend_cap = SpendCap(
@@ -315,7 +321,7 @@ class TravelScoutStack(Stack):
                 },
             )
         )
-        events.Rule(
+        self.busy_rules.append(events.Rule(
             self,
             "SendAlertsRegularly",
             description="Travel Scout - instant alerts and weekly summaries",
@@ -323,8 +329,24 @@ class TravelScoutStack(Stack):
                 Duration.minutes(settings.send_alerts_every_minutes)
             ),
             targets=[targets.LambdaFunction(function, retry_attempts=0)],
-        )
+        ))
         return function
+
+    def _let_switch_busy_rules(self) -> None:
+        """The chat turns the busy rules on when a Brief is approved; the
+        search picks job turns them on or off each day. Only on those rules,
+        and only the search picks job can turn one off. None of the busy
+        rules targets either function, so naming them makes no loop."""
+        names = ",".join(rule.rule_name for rule in self.busy_rules)
+        arns = [rule.rule_arn for rule in self.busy_rules]
+        for function, allowed in (
+            (self.chat, ["events:EnableRule"]),
+            (self.pick_searches, ["events:EnableRule", "events:DisableRule"]),
+        ):
+            function.add_environment(BUSY_RULES_VARIABLE, names)
+            function.add_to_role_policy(iam.PolicyStatement(actions=allowed, resources=arns))
+        # The admin command line reads them here (docs/deploy.md).
+        CfnOutput(self, "BusyRules", value=names)
 
     def _grant_table(self, function: lambda_.Function) -> None:
         """Only the calls the DynamoDB adapter makes."""

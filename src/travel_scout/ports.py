@@ -201,6 +201,27 @@ class SpendMeter(Protocol):
         ...
 
 
+# --- Schedules --------------------------------------------------------------
+
+
+class SchedulesError(Exception):
+    """The busy jobs couldn't be turned on or off."""
+
+
+class Schedules(Protocol):
+    """The busy scheduled jobs: running searches, building Proposals and
+    sending alerts. The daily search picks job is not one of them and is
+    never turned off. Both calls are safe to repeat."""
+
+    def turn_on(self) -> None:
+        """Raises SchedulesError if it couldn't."""
+        ...
+
+    def turn_off(self) -> None:
+        """Raises SchedulesError if it couldn't."""
+        ...
+
+
 # --- Search record ----------------------------------------------------------
 
 
