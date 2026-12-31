@@ -226,7 +226,7 @@ def add_chat(
         log_group=log_group,
     )
     stack._grant_table(function)
-    stack._grant_model(function, settings.model_id)
+    stack._grant_model(function)
     seats_aero_key.grant_read(function)
     firecrawl_key.grant_read(function)
 

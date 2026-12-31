@@ -117,7 +117,9 @@ The schedules start as soon as the deploy finishes. With no running Brief, every
 
 Bedrock, AWS and Firecrawl together are capped per calendar month (UTC). At the cap, the search picks and Build Proposals jobs skip their work (no Bedrock or Firecrawl calls) and searches keep running. Each job's summary then carries a warning saying so.
 
-- **The budget.** The stack creates an AWS Budget (`AWS::Budgets::Budget`, default name `travel-scout-monthly-cap`): a monthly cost budget for the cap, counting usage before credits and refunds, that emails `plannerEmail` when actual spend passes 80%. It covers the whole account, so anything else in the account counts too. Budgets without actions are free.
+- **The budget.** The stack creates an AWS Budget (`AWS::Budgets::Budget`, default name `travel-scout-monthly-cap`): a monthly cost budget for the cap, counting usage before credits and refunds, that emails `plannerEmail` when actual spend passes 80%. It counts only costs tagged `Project=travel-scout` (issue #73), so other projects sharing the account, and one-off charges such as a domain registration, don't count. Budgets without actions are free.
+- **What carries the tag.** The stack tags every resource it makes. Bedrock calls go through `ModelProfile`, an application inference profile the stack makes for the configured `modelId` and tags too; the Lambdas get its ARN as their model ID. A system-defined profile (the `us.` IDs) can't be tagged, so calls made with it directly wouldn't count. CDK's own deploy-time helper Lambdas can't be tagged; they cost a fraction of a cent.
+- **The tag must be activated once.** AWS counts a tag only after it's activated as a cost allocation tag, which is an account setting outside the stack (see below). Until then the budget reads close to $0, so the switch can't stop anything. That's an undercount, not a false stop.
 - **What the switch counts.** The search picks and Build Proposals Lambdas read the budget's month-to-date actual spend (`DescribeBudget`, reused for 10 minutes) and add the Firecrawl credits spent this month at `firecrawlUsdPerCredit`. Credits are kept on the table (item `SPEND` / `FIRECRAWL_CREDITS#YYYY-MM`) as each Firecrawl call reports them, failed calls included: the month's total in `credits`, and each UTC day's count per use in fields like `positioning#2027-02-14` and `cash#2027-02-14`, all changed in one update. Each job's summary (`<job> finished: {...}`) gives the credits that run spent, by use. Cost Explorer isn't used: its API costs $0.01 a request.
 - **Lag.** AWS refreshes a budget's spend a few times a day, so both the switch and the 80% email trail real spend by hours.
 - **Firecrawl isn't in the 80% email.** AWS Budgets can only see AWS costs, so the email fires at 80% of AWS spend alone. The switch at 100% does count Firecrawl.
@@ -131,7 +133,16 @@ Bedrock, AWS and Firecrawl together are capped per calendar month (UTC). At the 
 
 The two jobs' roles get `budgets:ViewBudget` on that budget and `aws-portal:ViewBilling` (which the Service Authorization Reference lists for `DescribeBudget`; it takes no resource). Build Proposals also gets `dynamodb:UpdateItem` on the table to add credits.
 
-To check after a deploy: `aws budgets describe-budget --account-id ACCOUNT --budget-name travel-scout-monthly-cap --region us-east-1` shows the limit, and `describe-notifications-for-budget` the 80% alarm.
+**Activate the cost tag (once per account).** Up to 24 hours after the first deploy with the tag, the key appears in Billing. Then:
+
+```sh
+aws ce list-cost-allocation-tags --tag-keys Project --region us-east-1   # Status: Inactive
+aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=Project,Status=Active --region us-east-1
+```
+
+Cost Explorer and the budget pick it up at their next refresh, up to another 24 hours. Charges made before activation aren't counted unless you backfill (`aws ce start-cost-allocation-tag-backfill --backfill-from YYYY-MM-01T00:00:00Z`).
+
+To check after a deploy: `aws budgets describe-budget --account-id ACCOUNT --budget-name travel-scout-monthly-cap --region us-east-1` shows the limit and `CostFilters` (`user:Project$travel-scout`), and `describe-notifications-for-budget` the 80% alarm.
 
 ## Add the Transfer Partner list and a Brief
 

@@ -12,6 +12,9 @@ from stack import Settings, TravelScoutStack
 ACCOUNT, REGION = "111111111111", "us-east-1"
 # The partition is a token in the template, so match from ":bedrock" on.
 PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-sonnet-4-6"
+# Scout's own application inference profile, which the jobs call (issue #73).
+OWN_PROFILE = {"Fn::GetAtt": [Match.string_like_regexp("^ModelProfile"), "InferenceProfileArn"]}
+COST_TAG = {"Key": "Project", "Value": "travel-scout"}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -95,7 +98,7 @@ def test_each_job_runs_one_at_a_time_with_secret_names_not_values(template, hand
                     {
                         "SEATS_AERO_SECRET_NAME": "travel-scout/seats-aero-api-key",
                         "FIRECRAWL_SECRET_NAME": "travel-scout/firecrawl-api-key",
-                        "TRAVEL_SCOUT_MODEL_ID": "us.anthropic.claude-sonnet-4-6",
+                        "TRAVEL_SCOUT_MODEL_ID": OWN_PROFILE,
                         "TRAVEL_SCOUT_TABLE": Match.any_value(),
                     }
                 )
@@ -175,6 +178,42 @@ def test_only_the_model_jobs_can_invoke_the_configured_model(template):
             through_profile["Resource"]
         )
         assert json.dumps(through_profile["Condition"]).count(PROFILE) == 1
+        assert '"ModelProfile' in json.dumps(through_profile["Condition"])
+        assert any('"ModelProfile' in r for r in resources)
+
+
+def test_the_model_is_called_through_scouts_own_tagged_inference_profile(template):
+    [profile] = template.find_resources("AWS::Bedrock::ApplicationInferenceProfile").values()
+    props = profile["Properties"]
+    assert props["InferenceProfileName"] == "travel-scout-us-anthropic-claude-sonnet-4-6"
+    assert PROFILE in json.dumps(props["ModelSource"]["CopyFrom"])
+    assert COST_TAG in props["Tags"]
+
+
+def test_a_bare_model_id_gets_a_one_region_profile_and_no_system_profile_grant():
+    template = stack_with(model_id="anthropic.claude-sonnet-4-6")
+    [profile] = template.find_resources("AWS::Bedrock::ApplicationInferenceProfile").values()
+    source = json.dumps(profile["Properties"]["ModelSource"]["CopyFrom"])
+    assert f":bedrock:{REGION}::foundation-model/anthropic.claude-sonnet-4-6" in source
+    statements = json.dumps(role_statements(template, "PickSearches"))
+    assert "inference-profile/" not in statements
+    assert "foundation-model/anthropic.claude-sonnet-4-6" in statements
+
+
+def test_every_resource_that_takes_tags_carries_the_cost_tag(template):
+    """CDK's own custom resource handlers (Custom...) can't be tagged; they
+    run only during a deploy, for a fraction of a cent."""
+    for kind in (
+        "AWS::DynamoDB::Table",
+        "AWS::Lambda::Function",
+        "AWS::Logs::LogGroup",
+        "AWS::Bedrock::ApplicationInferenceProfile",
+        "AWS::S3::Bucket",
+    ):
+        for name, resource in template.find_resources(kind).items():
+            if name.startswith("Custom"):
+                continue
+            assert COST_TAG in resource["Properties"].get("Tags", []), name
 
 
 def test_names_and_descriptions_use_hyphens_not_em_dashes(template):
@@ -450,6 +489,8 @@ def test_a_monthly_25_dollar_cost_budget_emails_the_planner_at_80_percent(with_e
                 "TimeUnit": "MONTHLY",
                 "BudgetLimit": {"Amount": 25, "Unit": "USD"},
                 "CostTypes": {"IncludeCredit": False, "IncludeRefund": False},
+                # Only Scout's costs, not the whole account's (issue #73).
+                "CostFilters": {"TagKeyValue": ["user:Project$travel-scout"]},
             },
             "NotificationsWithSubscribers": [
                 {
