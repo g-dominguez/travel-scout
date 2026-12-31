@@ -358,3 +358,76 @@ def test_a_number_of_travelers_the_planner_never_gave_is_refused():
 
     question = engine.thread(thread_id).messages[-1]
     assert [a.field for a in question.asks] == ["travelers"]
+
+
+NO_LIMIT_PROMPT = CASH_PROMPT.removesuffix(", under $2,400 total")
+
+
+def test_a_cash_brief_without_a_cash_limit_gets_a_card_and_can_be_approved():
+    values = CASH_VALUES[:-1]
+    engine = make_engine(FakeModel([reply("cash", *values)]), schedules=FakeSchedules(on=False))
+
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=NO_LIMIT_PROMPT)
+
+    card = engine.thread(thread_id).messages[-1]
+    assert card.kind == MessageKind.BRIEF_CARD
+    assert rows(card.card)["Cash Limit"] == "none"
+    engine.approve_thread(thread_id, 1)
+    assert engine.thread(thread_id).messages[-1].kind == MessageKind.APPROVED
+    assert engine.running_brief(thread_id).cash_limit_usd is None
+
+
+def test_a_vague_hint_at_a_cash_limit_is_asked_about_once():
+    model = FakeModel(
+        [
+            reply("cash", *CASH_VALUES[:-1], vague=({"field": "cash_limit", "words": "cheap"},)),
+            "What's the most you'd pay?",
+            reply(None),
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = engine.start_thread(owner_id="planner-1", prompt="Cheap " + NO_LIMIT_PROMPT)
+
+    question = engine.thread(thread_id).messages[-1]
+    assert [(a.field, a.vague_words) for a in question.asks] == [("cash_limit", "cheap")]
+    assert '"no limit"' in model.prompts[1]  # the code's wording the model phrases
+
+    engine.say(thread_id, "Just find me the cheapest")
+
+    card = engine.thread(thread_id).messages[-1]
+    assert card.kind == MessageKind.BRIEF_CARD
+    assert rows(card.card)["Cash Limit"] == "none"
+
+
+def test_no_limit_after_a_cash_limit_was_given_clears_it():
+    model = FakeModel(
+        [
+            reply("cash", *CASH_VALUES),
+            reply(None, {"field": "cash_limit", "value": None, "quote": "no limit"}),
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=CASH_PROMPT)
+
+    engine.say(thread_id, "Actually, no limit")
+
+    card = engine.thread(thread_id).messages[-1]
+    assert card.kind == MessageKind.BRIEF_CARD
+    assert "version 2" in card.text
+    assert rows(card.card)["Cash Limit"] == "none"
+
+
+def test_a_cash_limit_is_only_taken_away_when_the_planner_says_no_limit():
+    model = FakeModel(
+        [
+            reply("cash", *CASH_VALUES),
+            reply(None, {"field": "cash_limit", "value": None, "quote": "nonstop"}),
+        ]
+    )
+    engine = make_engine(model)
+    thread_id = engine.start_thread(owner_id="planner-1", prompt=CASH_PROMPT)
+
+    engine.say(thread_id, "Is it nonstop?")
+
+    engine.approve_thread(thread_id, 1)
+    assert engine.running_brief(thread_id).cash_limit_usd == 2400

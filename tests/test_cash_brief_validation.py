@@ -14,6 +14,10 @@ def test_the_example_cash_brief_is_valid():
     assert validate(cash_brief()) == []
 
 
+def test_a_cash_brief_without_a_cash_limit_is_valid():
+    assert validate(replace(cash_brief(), cash_limit_usd=None)) == []
+
+
 @pytest.mark.parametrize(
     ("party", "reasons"),
     [
@@ -55,7 +59,6 @@ def test_the_party_follows_googles_rules(party, reasons):
             {"acceptable_cabins": (Cabin.ECONOMY, Cabin.ECONOMY)},
             ["economy is listed twice in Acceptable Cabins"],
         ),
-        ({"cash_limit_usd": None}, ["No Cash Limit"]),
         ({"cash_limit_usd": -5}, ["Cash Limit is negative (-$5)"]),
         ({"owner_id": " "}, ["No owner ID"]),
         ({"max_stops": -1}, ["Max stops is negative (-1)"]),
