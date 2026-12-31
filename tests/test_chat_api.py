@@ -219,3 +219,60 @@ def test_the_thread_carries_the_picks_with_proposal_ids_to_open_them():
     assert thread["picks"]["trade"] is None
     [line] = [x for d in thread["days"] for h in d["hubs"] for x in h["lines"]]
     assert line["cards"]  # what each Booking Group pays from each card
+
+
+def test_a_cash_brief_thread_carries_its_cash_proposals_by_day_and_the_cheapest_pick():
+    from datetime import date, timedelta
+    from decimal import Decimal
+
+    from briefs import cash_brief
+    from test_cash_searches import FIRST_DAY, World
+    from travel_scout.brief import BriefHistory, Cabin
+    from travel_scout.chat import Thread
+    from travel_scout.ports import (
+        CashFareResult,
+        CashFlight,
+        CashResult,
+        CashSearch,
+        CashSearchRecord,
+        CashSegment,
+    )
+
+    world = World(now=FIRST_DAY - timedelta(days=2))
+    brief = cash_brief()  # 2 adults and a child, $2,400 limit
+    brief_id = world.storage.add_thread(Thread(owner_id=brief.owner_id, messages=(), card_version=1))
+    world.storage.save_brief(brief_id, BriefHistory(brief))
+    world.engine.approve(brief_id, 1)
+    search = CashSearch("DEN", "/m/04jpl", date(2027, 5, 4), Cabin.ECONOMY)
+    seen = world.clock.now()
+    segment = CashSegment("XX", "101", "DEN", "LHR", "2027-05-04T09:00:00", "2027-05-05T07:00:00", "economy")
+    world.storage.save_cash_result(
+        brief_id,
+        CashResult(
+            search,
+            seen,
+            CashFareResult(
+                flights=(CashFlight(Decimal(2_700), "USD", 1, 600, (segment,), True),),
+                price_level="high",
+                lowest_price=None,
+                search_url="https://flights.example/search",
+                credits=5,
+            ),
+        ),
+    )
+    world.storage.record_cash_search(CashSearchRecord(brief_id, search, seen + timedelta(hours=1), "blocked"))
+
+    _, thread = call(world.engine, "GET /briefs/{briefId}", brief_id=brief_id)
+
+    [day] = thread["cash_days"]
+    assert day["day"] == "2027-05-04"
+    [cabin] = day["cabins"]
+    [proposal] = cabin["proposals"]
+    assert cabin["cabin"] == "economy"
+    assert (proposal["price"], proposal["per_person"], proposal["currency"]) == ("2700", "900.00", "USD")
+    assert proposal["over_cash_limit"] is True
+    assert proposal["as_of"] == "2027-05-02"
+    assert proposal["lowest_seen"] == {"price": "2700", "currency": "USD", "on": "2027-05-02"}
+    assert proposal["search_url"] == "https://flights.example/search"
+    assert thread["cash_pick"] == {"proposal_id": proposal["proposal_id"], "cabin": None}
+    assert (thread["days"], thread["picks"]["picks"]) == ([], [])

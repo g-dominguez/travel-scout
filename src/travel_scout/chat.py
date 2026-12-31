@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 
+from travel_scout.cash_proposals import CashDay, CheapestPick
 from travel_scout.brief import (
     BookingGroup,
     Brief,
@@ -819,6 +820,8 @@ class ThreadView:
     proposals: tuple[ProposalView, ...] = ()  # the Brief's current list, best first
     days: tuple[DayView, ...] = ()  # the same Proposals by day, then hub
     picks: PicksView = NO_PICKS_VIEW  # Fewest points and Least cash, shown above the list
+    cash_days: tuple[CashDay, ...] = ()  # a Cash Brief's Proposals by day, then cabin
+    cash_pick: CheapestPick | None = None  # a Cash Brief's Cheapest, shown above the list
 
 
 def title_of(thread: Thread) -> str:
