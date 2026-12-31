@@ -297,6 +297,21 @@ def test_no_price_found_leaves_the_cash_limit_status_unknown():
     )
 
 
+def test_a_failed_price_lookup_says_so_instead_of_no_price_found():
+    prices = FakePositioningPrices()
+    prices.failing = True
+    world = World(award(), prices, replies=[end_by_flight()])
+
+    [proposal] = world.run()
+
+    [part] = proposal.positioning
+    assert part.cost is None
+    assert part.text.endswith(": price lookup failed")
+    assert proposal.cash_limit_status == (
+        "unknown: price lookup failed for JFK to LAX flight on Sun 18 Jul 2027"
+    )
+
+
 def test_the_model_is_not_called_and_nothing_repriced_when_results_have_not_changed():
     prices = FakePositioningPrices(fares={("JFK", "LAX", JULY_18): [
         fare("950", "2027-07-18T19:00:00", "2027-07-18T22:00:00")]})
@@ -426,6 +441,21 @@ def test_fares_are_reused_for_24_hours():
     world.clock.advance(timedelta(minutes=1))
     rebuild_with_new_seats(world, award(points_per_seat=53_000))
     assert fare_calls(prices) == 2
+
+
+def test_a_fare_lookup_that_found_nothing_is_reused_for_only_6_hours():
+    prices = FakePositioningPrices()
+    world = World(award(), prices, replies=[end_by_flight()] * 3)
+    world.run()
+    calls = fare_calls(prices)
+
+    world.clock.advance(timedelta(hours=5, minutes=59))
+    rebuild_with_new_seats(world, award(points_per_seat=54_000))
+    assert fare_calls(prices) == calls
+
+    world.clock.advance(timedelta(minutes=1))
+    rebuild_with_new_seats(world, award(points_per_seat=53_000))
+    assert fare_calls(prices) == 2 * calls
 
 
 def test_stays_are_reused_for_24_hours():

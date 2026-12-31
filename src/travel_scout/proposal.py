@@ -113,7 +113,7 @@ class PositioningPart:
     origin: str  # for a stay, where it is
     destination: str  # for a stay, the same as `origin`
     on: date  # the travel day, or the first night of a stay
-    cost: Money | None  # None when no price was found
+    cost: Money | None  # None when no price was found or the lookup failed
     sources: tuple[str, ...] = ()  # links the cost was read from
     nights: int = 0  # stays only
     labels: tuple[str, ...] = ()  # e.g. "separate tickets", "estimate", "award"
@@ -121,6 +121,12 @@ class PositioningPart:
     arrives_at: str | None = None
     flight_numbers: str | None = None
     choices: tuple["GroupChoice", ...] = ()  # an award flight: what each group books
+    lookup_failed: bool = False  # no cost because a price lookup failed
+
+    @property
+    def no_price(self) -> str:
+        """Why there is no cost: the lookup failed, or it found nothing."""
+        return "price lookup failed" if self.lookup_failed else "no price found"
 
     @property
     def points(self) -> int:
@@ -142,7 +148,7 @@ class PositioningPart:
         (source: https://...)"."""
         labels = "".join(f", {label}" for label in self.labels)
         if self.cost is None:
-            cost = "no price found"
+            cost = self.no_price
         else:
             cost = _money(self.cost)
             if self.points:

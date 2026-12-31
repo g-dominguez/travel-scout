@@ -171,6 +171,14 @@ def test_a_ride_with_no_price_makes_cash_unknown_and_says_which():
     assert cost.cash_unknown == "no price found for AAA to HUB train on Fri 30 Apr 2027"
 
 
+def test_a_ride_whose_price_lookup_failed_says_so():
+    failed = replace(ride(cost=None), lookup_failed=True)
+
+    cost = trip_cost(proposal(positioning=(failed,)), NOW)
+
+    assert cost.cash_unknown == "price lookup failed for AAA to HUB train on Fri 30 Apr 2027"
+
+
 def test_taxes_not_given_make_cash_unknown():
     cost = trip_cost(proposal(choice(taxes=None)), NOW)
 

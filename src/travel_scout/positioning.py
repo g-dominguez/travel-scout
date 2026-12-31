@@ -39,6 +39,8 @@ MIN_LAYOVER = timedelta(hours=4)
 """Between flights on separate tickets, unless there is an overnight."""
 
 FARES_AND_STAYS_KEPT = timedelta(hours=24)
+NO_FARES_KEPT = timedelta(hours=6)
+"""A fare lookup that found nothing may have been a bad answer (#60)."""
 TRAIN_ESTIMATES_KEPT = timedelta(days=7)
 
 # --- What to price: the model's picks, checked by code -----------------------
@@ -205,7 +207,8 @@ def _place(raw) -> str | None:
 class SavedPrices:
     """Positioning prices, reused across Proposals and builds: fares and
     stays for 24 hours, train estimates for 7 days. Lookups that found
-    nothing are saved too; failed calls are not."""
+    nothing are saved too, but a flight lookup with no fares only for 6
+    hours; failed calls are not saved."""
 
     def __init__(self, prices: PositioningPrices, storage: Storage, clock: Clock):
         self._prices = prices
@@ -216,7 +219,7 @@ class SavedPrices:
         key = ("flight_fares", origin, destination, on.isoformat(), travelers)
         return self._saved(
             key,
-            FARES_AND_STAYS_KEPT,
+            lambda fares: FARES_AND_STAYS_KEPT if fares else NO_FARES_KEPT,
             lambda: self._prices.flight_fares(origin, destination, on, travelers),
         )
 
@@ -224,7 +227,7 @@ class SavedPrices:
         key = ("stay", airport, check_in.isoformat(), nights, travelers)
         return self._saved(
             key,
-            FARES_AND_STAYS_KEPT,
+            lambda _: FARES_AND_STAYS_KEPT,
             lambda: self._prices.stay(airport, check_in, nights, travelers),
         )
 
@@ -232,16 +235,17 @@ class SavedPrices:
         key = ("train_estimate", origin, destination)
         return self._saved(
             key,
-            TRAIN_ESTIMATES_KEPT,
+            lambda _: TRAIN_ESTIMATES_KEPT,
             lambda: self._prices.train_estimate(origin, destination),
         )
 
-    def _saved(self, key: tuple, kept: timedelta, look_up: Callable):
+    def _saved(self, key: tuple, kept: Callable[..., timedelta], look_up: Callable):
+        """`kept` says how long a value found is reused."""
         now = self._clock.now()
         saved = self._storage.positioning_price(key)
         if saved is not None:
             value, saved_at = saved
-            if now - saved_at < kept:
+            if now - saved_at < kept(value):
                 return value
         value = look_up()
         self._storage.save_positioning_price(key, value, now)
@@ -337,15 +341,22 @@ class PositioningPricer:
         self, origin: str, destination: str, days: list[date], fits
     ) -> tuple[PositioningPart, date]:
         """The first of the days with a flight that fits: an award if every
-        Booking Group can book one, else the cheapest cash fare."""
+        Booking Group can book one, else the cheapest cash fare. With none,
+        the price is marked as a failed lookup if a cash lookup failed, since
+        it might have found one."""
+        failed = False
         for day in days:
             part = self._award_flight(origin, destination, day, fits)
-            part = part or self._cash_flight(origin, destination, day, fits)
+            if part is None:
+                try:
+                    part = self._cash_flight(origin, destination, day, fits)
+                except PositioningPriceError:
+                    failed = True
             if part is not None:
                 return part, day
         missing = PositioningPart(
             PartKind.FLIGHT, origin, destination, days[0], cost=None,
-            labels=(SEPARATE_TICKETS,),
+            labels=(SEPARATE_TICKETS,), lookup_failed=failed,
         )
         return missing, days[0]
 
@@ -375,10 +386,9 @@ class PositioningPricer:
         )
 
     def _cash_flight(self, origin, destination, day, fits) -> PositioningPart | None:
-        try:
-            fares = self._prices.flight_fares(origin, destination, day, self._travelers)
-        except PositioningPriceError:
-            return None
+        """The cheapest cash fare that fits, or None. Raises
+        PositioningPriceError if the lookup failed."""
+        fares = self._prices.flight_fares(origin, destination, day, self._travelers)
         fitting = [f for f in fares if fits(f.departs_at, f.arrives_at)]
         if not fitting:
             return None
@@ -397,12 +407,13 @@ class PositioningPricer:
         )
 
     def _train(self, origin: str, destination: str, pick: Pick) -> PositioningPart:
+        failed = False
         try:
             price = self._prices.train_estimate(
                 pick.from_place or origin, pick.to_place or destination
             )
         except PositioningPriceError:
-            price = None
+            price, failed = None, True
         cost = Money(price.usd * self._travelers, "USD") if price else None
         return PositioningPart(
             PartKind.TRAIN,
@@ -412,13 +423,15 @@ class PositioningPricer:
             cost=cost,
             sources=price.sources if price else (),
             labels=("estimate",),
+            lookup_failed=failed,
         )
 
     def _stay(self, airport: str, check_in: date, nights: int) -> PositioningPart:
+        failed = False
         try:
             price = self._prices.stay(airport, check_in, nights, self._travelers)
         except PositioningPriceError:
-            price = None
+            price, failed = None, True
         return PositioningPart(
             PartKind.STAY,
             airport,
@@ -427,6 +440,7 @@ class PositioningPricer:
             cost=Money(price.usd, "USD") if price else None,
             sources=price.sources if price else (),
             nights=nights,
+            lookup_failed=failed,
         )
 
 

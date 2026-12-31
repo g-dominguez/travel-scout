@@ -18,6 +18,10 @@ Uses Firecrawl's v2 API:
   `flights/suggest_places`), which turn a city name in a Cash Brief into a
   Google city code.
 
+A Positioning lookup that Google blocks or Firecrawl rate-limits is tried
+once more after a short wait: on the first live Brief, routes that failed
+this way answered normally when asked again (#60).
+
 Every call's credits, failed calls included when Firecrawl reports them, are
 passed to `on_credits`, so they can be kept per day and use and counted
 toward the spend cap. The API key is read on every call, never kept, and
@@ -28,6 +32,7 @@ import json
 import logging
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -55,6 +60,8 @@ API_URL = "https://api.firecrawl.dev/v2"
 TIMEOUT_SECONDS = 60
 SEARCH_RESULTS = 5
 CASH_RESULTS = 50  # the most Google's first results page gives
+RETRY_WAIT_SECONDS = 5
+TRIED_AGAIN = (CashFareError.BLOCKED, CashFareError.RATE_LIMITED)
 
 
 def api_key_from_environment() -> str | None:
@@ -172,7 +179,8 @@ class FirecrawlPositioningPrices:
 
     `api_key` is called for the key on every request, so the key can come
     from the environment or from AWS. `model` reads web search results for
-    train estimates.
+    train estimates. A call that is blocked or rate-limited is tried once
+    more after `sleep(RETRY_WAIT_SECONDS)`.
     """
 
     def __init__(
@@ -182,9 +190,11 @@ class FirecrawlPositioningPrices:
         model: Model,
         urlopen=urllib.request.urlopen,
         on_credits: Callable[[int], None] = lambda credits: None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._client = FirecrawlClient(api_key, urlopen=urlopen, on_credits=on_credits)
         self._model = model
+        self._sleep = sleep
 
     @property
     def credits_used(self) -> int:
@@ -282,14 +292,23 @@ class FirecrawlPositioningPrices:
         return _read_estimate(reply, [hit["url"] for hit in hits])
 
     def _run(self, provider: str, capability: str, options: dict) -> dict:
-        try:
-            return self._client.run(provider, capability, options)[0]
-        except FirecrawlError as e:
-            raise PositioningPriceError(str(e)) from None
+        return self._twice(lambda: self._client.run(provider, capability, options)[0])
 
     def _post(self, path: str, body: dict) -> dict:
+        return self._twice(lambda: self._client.post(path, body))
+
+    def _twice(self, call: Callable[[], dict]) -> dict:
+        """The call, tried once more after a wait if it was blocked or
+        rate-limited."""
         try:
-            return self._client.post(path, body)
+            return call()
+        except FirecrawlError as e:
+            if e.kind not in TRIED_AGAIN:
+                raise PositioningPriceError(str(e)) from None
+            logger.info("%s Trying once more in %s seconds.", e, RETRY_WAIT_SECONDS)
+        self._sleep(RETRY_WAIT_SECONDS)
+        try:
+            return call()
         except FirecrawlError as e:
             raise PositioningPriceError(str(e)) from None
 

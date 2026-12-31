@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from travel_scout.fakes import FakeModel
-from travel_scout.firecrawl import FirecrawlPositioningPrices
+from travel_scout.firecrawl import RETRY_WAIT_SECONDS, FirecrawlPositioningPrices
 from travel_scout.ports import PositioningPriceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "firecrawl"
@@ -21,9 +21,10 @@ MADE_UP_KEY = "fc-made-up-key-0123456789"
 
 class FakeUrlopen:
     """Stands in for urllib.request.urlopen. Answers each request with the
-    next body, or raises `error`. Keeps every request."""
+    next body (raising it if it is an exception), or raises `error`. Keeps
+    every request."""
 
-    def __init__(self, *bodies: bytes, error: Exception | None = None):
+    def __init__(self, *bodies: bytes | Exception, error: Exception | None = None):
         self.bodies = list(bodies)
         self.error = error
         self.requests = []
@@ -32,7 +33,10 @@ class FakeUrlopen:
         self.requests.append(request)
         if self.error is not None:
             raise self.error
-        return io.BytesIO(self.bodies.pop(0))
+        body = self.bodies.pop(0)
+        if isinstance(body, Exception):
+            raise body
+        return io.BytesIO(body)
 
     def sent(self, index=0) -> dict:
         return json.loads(self.requests[index].data)
@@ -46,9 +50,15 @@ def answering(data) -> bytes:
     return json.dumps(data).encode()
 
 
-def source(urlopen, key=MADE_UP_KEY, model=None) -> FirecrawlPositioningPrices:
+def source(
+    urlopen, key=MADE_UP_KEY, model=None, waits=None
+) -> FirecrawlPositioningPrices:
+    """`waits`, if given, collects each wait before a second try."""
     return FirecrawlPositioningPrices(
-        api_key=lambda: key, model=model or FakeModel(), urlopen=urlopen
+        api_key=lambda: key,
+        model=model or FakeModel(),
+        urlopen=urlopen,
+        sleep=(waits if waits is not None else []).append,
     )
 
 
@@ -281,3 +291,54 @@ def test_a_failed_model_call_is_a_failed_train_estimate_not_no_estimate(caplog):
             "Nice", "Rome"
         )
     assert "made-up outage" in caplog.text
+
+
+# --- A second try -----------------------------------------------------------
+
+BLOCKED = answering({"success": True, "data": {"alexandria": [
+    {"error": {"code": "upstream_blocked", "message": "made-up"}}
+]}})
+
+
+def http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://api.firecrawl.dev/v2/scrape", code, "made-up", {}, io.BytesIO(b"{}")
+    )
+
+
+@pytest.mark.parametrize("failure", [BLOCKED, http_error(429)], ids=["blocked", "429"])
+def test_a_blocked_or_rate_limited_lookup_is_tried_once_more_after_a_wait(failure):
+    urlopen = FakeUrlopen(failure, fixture("google_flights_jfk_lax.json"))
+    waits = []
+
+    fares = source(urlopen, waits=waits).flight_fares("JFK", "LAX", date(2027, 7, 18), 6)
+
+    assert fares
+    assert len(urlopen.requests) == 2
+    assert urlopen.sent(1) == urlopen.sent(0)
+    assert waits == [RETRY_WAIT_SECONDS]
+
+
+def test_a_lookup_blocked_twice_is_a_failed_call():
+    urlopen = FakeUrlopen(BLOCKED, BLOCKED)
+
+    with pytest.raises(PositioningPriceError, match="upstream_blocked"):
+        source(urlopen).stay("FCO", date(2027, 7, 17), 1, 6)
+    assert len(urlopen.requests) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    http_error(500),
+    http_error(402),
+    answering({"success": True, "data": {"alexandria": [
+        {"error": {"code": "upstream_error", "message": "made-up"}}
+    ]}}),
+], ids=["500", "out of credits", "provider error"])
+def test_other_failures_are_not_tried_again(failure):
+    urlopen = FakeUrlopen(failure)
+    waits = []
+
+    with pytest.raises(PositioningPriceError):
+        source(urlopen, waits=waits).flight_fares("JFK", "LAX", date(2027, 7, 18), 6)
+    assert len(urlopen.requests) == 1
+    assert waits == []
