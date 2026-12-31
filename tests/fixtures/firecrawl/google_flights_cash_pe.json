@@ -1,0 +1,85 @@
+{
+  "success": true,
+  "data": {
+    "alexandria": [
+      {
+        "provider": "flights-google-com",
+        "capability": "flights/search_flights",
+        "creditsCost": 5,
+        "data": {
+          "flights": [
+            {
+              "origin": "AAA",
+              "destination": "BBB",
+              "price": {"amount": 1450, "currency": "USD"},
+              "stops": 0,
+              "duration_minutes": 400,
+              "cabin_matches_request": true,
+              "segments": [
+                {
+                  "airline": "ZZ", "airline_name": "Zed Air", "flight_number": "100",
+                  "origin": "AAA", "destination": "BBB",
+                  "departure_local": "2027-05-04T09:00:00",
+                  "arrival_local": "2027-05-04T15:40:00",
+                  "cabin_class": "premium_economy", "duration_minutes": 400
+                }
+              ]
+            },
+            {
+              "origin": "AAA",
+              "destination": "BBB",
+              "price": {"amount": 990, "currency": "USD"},
+              "stops": 1,
+              "duration_minutes": 520,
+              "cabin_matches_request": false,
+              "segments": [
+                {
+                  "airline": "QQ", "airline_name": "Queue Lines", "flight_number": "7",
+                  "origin": "AAA", "destination": "CCC",
+                  "departure_local": "2027-05-04T07:00:00",
+                  "arrival_local": "2027-05-04T09:10:00",
+                  "cabin_class": "economy", "duration_minutes": 130
+                },
+                {
+                  "airline": "QQ", "airline_name": "Queue Lines", "flight_number": "88",
+                  "origin": "CCC", "destination": "BBB",
+                  "departure_local": "2027-05-04T10:30:00",
+                  "arrival_local": "2027-05-04T15:40:00",
+                  "cabin_class": "premium_economy", "duration_minutes": 310
+                }
+              ]
+            },
+            {
+              "origin": "AAA",
+              "destination": "BBB",
+              "price": {"amount": 1300, "currency": "EUR"},
+              "stops": 0,
+              "duration_minutes": 405,
+              "cabin_matches_request": true,
+              "segments": [
+                {
+                  "airline": "ZZ", "airline_name": "Zed Air", "flight_number": "102",
+                  "origin": "AAA", "destination": "BBB",
+                  "departure_local": "2027-05-04T18:00:00",
+                  "arrival_local": "2027-05-05T00:45:00",
+                  "cabin_class": "premium_economy", "duration_minutes": 405
+                }
+              ]
+            }
+          ],
+          "price_insights": {
+            "lowest_price": 1200,
+            "price_level": "high",
+            "typical_price_range": [900, 1150],
+            "price_history": [
+              {"observed_at_ms": 1798000000000, "price": 1250},
+              {"observed_at_ms": 1798086400000, "price": 1200}
+            ]
+          },
+          "price_scope": "one_way_total",
+          "search_url": "https://www.google.com/travel/flights?tfs=made-up-cash"
+        }
+      }
+    ]
+  }
+}

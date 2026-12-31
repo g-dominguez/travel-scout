@@ -149,6 +149,85 @@ class PositioningPrices(Protocol):
         ...
 
 
+# --- Cash fare source (Cash Briefs, #51) --------------------------------------
+
+
+@dataclass(frozen=True)
+class Party:
+    """Who a cash fare is for. Google allows 9 in all."""
+
+    adults: int
+    children: int = 0
+    infants_in_seat: int = 0
+    infants_on_lap: int = 0
+
+
+@dataclass(frozen=True)
+class CashSegment:
+    airline: str  # IATA code of the airline selling it
+    flight_number: str
+    origin: str
+    destination: str
+    departs_at: str | None  # local time, e.g. "2027-05-04T09:00:00"
+    arrives_at: str | None
+    cabin: str | None  # "economy", "premium_economy", "business" or "first"
+
+
+@dataclass(frozen=True)
+class CashFlight:
+    """One itinerary from a cash search, priced for the whole Party."""
+
+    price: Decimal
+    currency: str  # as Google gave it; not always the currency asked for
+    stops: int
+    duration_minutes: int | None
+    segments: tuple[CashSegment, ...]
+    cabin_matches: bool  # False: Google listed its cheapest other cabin
+
+
+@dataclass(frozen=True)
+class CashFareResult:
+    flights: tuple[CashFlight, ...]
+    price_level: str | None  # Google's "low", "typical" or "high"; None if not given
+    lowest_price: Decimal | None  # Google's current lowest fare, in USD
+    search_url: str  # the Google Flights search, for the Planner to open
+    credits: int  # what the search cost in Firecrawl credits
+
+
+class CashFareError(Exception):
+    """A cash search failed. Never means "no fares found". `kind` says why,
+    so the searcher can tell a block or a burst from a lasting failure."""
+
+    RATE_LIMITED = "rate_limited"  # HTTP 429
+    BLOCKED = "blocked"  # Google blocked Firecrawl (`upstream_blocked`)
+    OUT_OF_CREDITS = "out_of_credits"  # HTTP 402
+    OTHER = "other"
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+class CashFares(Protocol):
+    def search(
+        self,
+        origin: str,
+        destination: str,
+        on: date,
+        cabin: str,
+        party: Party,
+        *,
+        max_stops: int | None = None,
+        airlines: tuple[str, ...] = (),
+        avoid_connections: tuple[str, ...] = (),
+    ) -> CashFareResult:
+        """One-way cash fares on one day. `origin` and `destination` are an
+        airport code or a Google city id. `airlines` holds IATA codes or
+        alliances (ONEWORLD, SKYTEAM, STAR_ALLIANCE). Raises CashFareError if
+        the search failed."""
+        ...
+
+
 # --- Model ------------------------------------------------------------------
 
 

@@ -6,15 +6,19 @@
   Budgets are free to read; Cost Explorer's API would cost $0.01 a request.
   AWS updates a budget's spend a few times a day, so the reading lags.
 - `DynamoDbFirecrawlCredits`: Firecrawl credits kept per month on the
-  Travel Scout table, item `SPEND` / `FIRECRAWL_CREDITS#YYYY-MM`, added to
-  atomically so two jobs can't lose each other's credits.
+  Travel Scout table, item `SPEND` / `FIRECRAWL_CREDITS#YYYY-MM`: the month's
+  total in `credits`, and each UTC day's count per use in fields like
+  `cash#2027-02-14`. One atomic update adds to both, so two jobs can't lose
+  each other's credits and the counts always agree.
 """
 
 import time
+from datetime import date
 from decimal import Decimal
 
 from travel_scout.dynamodb import PARTITION_KEY, SORT_KEY
 from travel_scout.ports import SpendMeterError
+from travel_scout.spend import day_field, month_of_day
 
 BUDGET_NAME_VARIABLE = "TRAVEL_SCOUT_BUDGET_NAME"
 BUDGET_ACCOUNT_VARIABLE = "TRAVEL_SCOUT_BUDGET_ACCOUNT"
@@ -113,21 +117,32 @@ class DynamoDbFirecrawlCredits:
         self._table = table_name
         self._client = client
 
-    def add(self, month: str, credits: int) -> None:
+    def add(self, day: date, use: str, credits: int) -> None:
+        """Adds to the month's total and to the day's count for `use` in one
+        update, so the two never disagree."""
         self._dynamodb().update_item(
             TableName=self._table,
-            Key=self._key(month),
-            UpdateExpression="ADD credits :n",
+            Key=self._key(month_of_day(day)),
+            UpdateExpression="ADD credits :n, #day :n",
+            ExpressionAttributeNames={"#day": day_field(day, use)},
             ExpressionAttributeValues={":n": {"N": str(int(credits))}},
         )
 
+    def used_on(self, day: date, use: str) -> int:
+        item = self._item(month_of_day(day))
+        field = day_field(day, use)
+        return 0 if item is None or field not in item else int(item[field]["N"])
+
     def used(self, month: str) -> int:
-        item = (
+        item = self._item(month)
+        return 0 if item is None else int(item["credits"]["N"])
+
+    def _item(self, month: str) -> dict | None:
+        return (
             self._dynamodb()
             .get_item(TableName=self._table, Key=self._key(month), ConsistentRead=True)
             .get("Item")
         )
-        return 0 if item is None else int(item["credits"]["N"])
 
     @staticmethod
     def _key(month: str) -> dict:
