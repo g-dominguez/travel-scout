@@ -55,5 +55,5 @@ The cabins a Booking Group (or everyone in a Cash Brief) will fly in, in order o
 _Avoid_: Mixed cabin (that means one flight with a lower-cabin leg), cabin preference
 
 **Planner**:
-The one person who uses Travel Scout: writes and approves Briefs and forwards Proposals to the Booking Groups. The other Travelers never sign in.
+The one person who uses Travel Scout: writes and approves Briefs and forwards Proposals to the Booking Groups. The other Travelers never sign in. In Travel Tabby, the Planner is a Conductor who can open Scout's tab.
 _Avoid_: Owner, user, organizer, Conductor (that's Travel Tabby's word)
