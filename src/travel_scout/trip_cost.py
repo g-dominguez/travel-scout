@@ -94,7 +94,7 @@ def _why_cash_unknown(proposal: Proposal) -> str | None:
         return f"taxes are in {' and '.join(currencies)}"
     for part in _rides(proposal):
         if part.cost is None:
-            return f"no price found for {part.what}"
+            return f"{part.no_price} for {part.what}"
         if part.cost.currency != "USD":
             return f"{part.what} is in {part.cost.currency}"
     return None

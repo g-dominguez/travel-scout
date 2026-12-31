@@ -314,7 +314,7 @@ def _cash_limit_status(brief: Brief, proposal: Proposal) -> str | None:
             return "unknown: taxes not given for every seat"
         for part in proposal.positioning:
             if part.cost is None:
-                return f"unknown: no price found for {part.what}"
+                return f"unknown: {part.no_price} for {part.what}"
         costs = taxes + [part.cost for part in proposal.positioning]
         currencies = sorted({c.currency for c in costs})
         what = "costs" if proposal.positioning else "taxes"
