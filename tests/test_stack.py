@@ -135,8 +135,10 @@ def test_every_job_reaches_the_table_only_through_the_adapters_calls(template):
             "dynamodb:DeleteItem",
             "dynamodb:Query",
         }
-        # Only Build Proposals spends Firecrawl credits, added with UpdateItem.
-        extra = {"dynamodb:UpdateItem"} if job == "BuildProposals" else set()
+        # Building Proposals and running cash searches spend Firecrawl
+        # credits, added with UpdateItem.
+        spends = ("RunSearches", "BuildProposals")
+        extra = {"dynamodb:UpdateItem"} if job in spends else set()
         assert table_actions == adapter_calls | extra
 
 
@@ -149,8 +151,11 @@ def test_each_job_reads_only_the_secrets_it_needs(template):
         return names
 
     assert secrets_read("PickSearches") == set()
-    [seats] = secrets_read("RunSearches")
-    assert "travel-scout/seats-aero-api-key-??????" in seats
+    for job in ("RunSearches", "BuildProposals"):
+        both = secrets_read(job)
+        assert len(both) == 2
+        assert any("travel-scout/seats-aero-api-key-??????" in s for s in both)
+        assert any("travel-scout/firecrawl-api-key-??????" in s for s in both)
     both = secrets_read("BuildProposals")
     assert len(both) == 2
     assert any("travel-scout/firecrawl-api-key-??????" in s for s in both)
@@ -244,8 +249,8 @@ def test_the_chat_lambda_reads_the_table_the_model_and_the_two_secrets_it_needs(
         a for a in actions(role_statements(template, "RunSearches")) if a.startswith("dynamodb:")
     }
     # The same calls the DynamoDB adapter makes, plus keeping the Firecrawl
-    # credits a city lookup spends.
-    assert table == jobs | {"dynamodb:UpdateItem"}
+    # credits a city lookup spends, as the search job keeps a cash search's.
+    assert table == jobs
     assert "bedrock:InvokeModel" in actions(statements)
     # Opening a Proposal rechecks its seats on seats.aero; a city in a Cash
     # Brief is looked up on Google Flights through Firecrawl.

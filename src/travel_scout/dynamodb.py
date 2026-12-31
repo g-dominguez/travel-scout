@@ -23,6 +23,13 @@ Every item has a string partition key `pk` and sort key `sk`, and its value in
   reads only the records since a given time. `expires_at` lets DynamoDB's
   TTL remove a record 30 days after its search. Records saved before
   `expires_at` was added have none and stay, but no query reads that far back
+- `CASH_SEARCH_RECORD` / `{UTC time}#{random}`: one try of a cash search, for
+  any Brief, never changed; it expires like a search record
+- `BRIEF#{id}` / `CASH_RESULT#{seen at, UTC}#{departure date}#{cabin}#{route}`:
+  what one good cash search returned, in the order seen. It expires 30 days
+  after it was seen
+- `BRIEF#{id}` / `CASH_NOTICE#{notice}`: that the Brief was told something
+  once, such as "allowance 2027-05-04". It expires after a week
 
 The table name comes from the TRAVEL_SCOUT_TABLE environment variable when
 hosted. AWS credentials and the Region come from the usual boto3 sources.
@@ -41,6 +48,8 @@ from travel_scout.codec import decode, encode
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
+    CashResult,
+    CashSearchRecord,
     Fare,
     FoundSeats,
     Price,
@@ -60,7 +69,10 @@ _SEARCH_RECORDS = "SEARCH_RECORD"
 _TRANSFER_PARTNERS = "TRANSFER_PARTNERS"
 _POSITIONING_PRICES = "POSITIONING_PRICE"
 TTL_ATTRIBUTE = "expires_at"
+_CASH_SEARCH_RECORDS = "CASH_SEARCH_RECORD"
 _SEATS = "SEATS#"
+_CASH_RESULT = "CASH_RESULT#"
+_CASH_NOTICE = "CASH_NOTICE#"
 _STRETCH = "STRETCH#"
 
 RECORDS_LAND_WITHIN = timedelta(minutes=15)
@@ -70,6 +82,9 @@ above any award source call's timeout."""
 SEARCH_RECORDS_KEPT = timedelta(days=30)
 """How long DynamoDB's TTL keeps a search record. Longer than any caller
 reads back (the Engine's SEARCH_RECORD_SHOWN)."""
+
+CASH_RESULTS_KEPT = timedelta(days=30)
+CASH_NOTICES_KEPT = timedelta(days=7)
 
 POSITIONING_PRICES_KEPT = timedelta(days=8)
 """Longer than any saved price is reused (train estimates, 7 days)."""
@@ -263,6 +278,58 @@ class DynamoDbStorage:
         for item in self._query(_SEARCH_RECORDS, after=after):
             self._records[item[SORT_KEY]["S"]] = _unpack(SearchRecord, item)
         return [self._records[key] for key in sorted(self._records) if key > since_key]
+
+    # --- Cash searches ------------------------------------------------------
+
+    def record_cash_search(self, record: CashSearchRecord) -> None:
+        self._put(
+            _CASH_SEARCH_RECORDS,
+            f"{_time_key(record.at)}#{uuid.uuid4().hex[:8]}",
+            record,
+            expires_at=int((record.at + SEARCH_RECORDS_KEPT).timestamp()),
+        )
+
+    def cash_search_records(self, since: datetime) -> list[CashSearchRecord]:
+        # A few dozen tries a day, so each call reads them afresh.
+        return [
+            _unpack(CashSearchRecord, item)
+            for item in self._query(_CASH_SEARCH_RECORDS, after=_time_key(since))
+        ]
+
+    def save_cash_result(self, brief_id: str, result: CashResult) -> None:
+        search = result.search
+        key = (
+            f"{_CASH_RESULT}{_time_key(result.seen_at)}#{search.on.isoformat()}"
+            f"#{search.cabin.value}#{search.origin}#{search.destination}"
+        )
+        self._put(
+            _of(brief_id),
+            key,
+            result,
+            expires_at=int((result.seen_at + CASH_RESULTS_KEPT).timestamp()),
+        )
+
+    def cash_results(self, brief_id: str) -> list[CashResult]:
+        return [
+            _unpack(CashResult, item)
+            for item in self._query(_of(brief_id), starting=_CASH_RESULT)
+        ]
+
+    def add_cash_notice(self, brief_id: str, notice: str) -> bool:
+        expires = datetime.now(UTC) + CASH_NOTICES_KEPT
+        try:
+            self._dynamodb().put_item(
+                TableName=self._table,
+                Item={
+                    PARTITION_KEY: {"S": _of(brief_id)},
+                    SORT_KEY: {"S": _CASH_NOTICE + notice},
+                    TTL_ATTRIBUTE: {"N": str(int(expires.timestamp()))},
+                },
+                ConditionExpression=f"attribute_not_exists({PARTITION_KEY})",
+            )
+        except self._dynamodb().exceptions.ConditionalCheckFailedException:
+            return False
+        return True
 
     # --- The Planner's Transfer Partner list ---------------------------------
 

@@ -200,11 +200,13 @@ class TravelScoutStack(Stack):
         self.run_searches = job(
             "RunSearches",
             "run_searches",
-            "Travel Scout - runs due award searches within the call budget",
+            "Travel Scout - runs due award and cash searches within their budgets",
             timeout_minutes=5,
             max_wait_minutes=1,
         )
         seats_aero_key.grant_read(self.run_searches)
+        # Cash Briefs' fares come from Google Flights through Firecrawl.
+        firecrawl_key.grant_read(self.run_searches)
 
         self.build_proposals = job(
             "BuildProposals",
@@ -271,8 +273,9 @@ class TravelScoutStack(Stack):
             table=self.table,
             # The chat stops reading messages with the model at the cap.
             metered=[self.pick_searches, self.build_proposals, self.chat],
-            # The chat spends credits looking up cities for Cash Briefs.
-            firecrawl_users=[self.build_proposals, self.chat],
+            # The chat spends credits looking up cities for Cash Briefs, and
+            # the search job searching their fares.
+            firecrawl_users=[self.run_searches, self.build_proposals, self.chat],
         )
 
         CfnOutput(self, "TableName", value=self.table.table_name)

@@ -39,7 +39,11 @@ from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD, Engine
 from travel_scout.eventbridge import BUSY_RULES_VARIABLE, EventBridgeSchedules, rule_names
-from travel_scout.firecrawl import FirecrawlPlaces, FirecrawlPositioningPrices
+from travel_scout.firecrawl import (
+    FirecrawlCashFares,
+    FirecrawlPlaces,
+    FirecrawlPositioningPrices,
+)
 from travel_scout.seats_aero import SeatsAeroAwardSource
 from travel_scout.spend import (
     FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER,
@@ -166,6 +170,11 @@ def hosted_jobs(environ=os.environ) -> tuple[Engine, FirecrawlCreditCounter]:
             api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]),
             on_credits=counter.for_use(CASH),
         ),
+        cash_fares=FirecrawlCashFares(
+            api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]),
+            on_credits=counter.for_use(CASH),
+        ),
+        firecrawl_credits=credits,
     )
     return engine, counter
 

@@ -5,11 +5,11 @@ The stack (`infra/stack.py`, ADR 0003) holds one DynamoDB table and three schedu
 | Job | Lambda handler | Schedule | Reads |
 |---|---|---|---|
 | Search picks | `travel_scout.handlers.pick_searches` | 00:05 UTC daily | table, Bedrock |
-| Searches | `travel_scout.handlers.run_searches` | every 2 minutes | table, seats.aero secret |
+| Searches | `travel_scout.handlers.run_searches` | every 2 minutes | table, seats.aero and Firecrawl secrets |
 | Build Proposals | `travel_scout.handlers.build_proposals` | every hour | table, Bedrock, seats.aero and Firecrawl secrets |
 | Alerts | `travel_scout.handlers.send_alerts` | every 10 minutes | table, SES (send only, from the sender address) |
 
-Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)).
+Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. Each Searches run also makes at most one Cash Brief search on Google Flights through Firecrawl, spread through the UTC day within the daily cash allowance (150 credits); its summary gives each Cash Brief's tries, failures and searches waiting for the allowance. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)).
 
 The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table, calls Bedrock, and reads the seats.aero key to recheck an opened Proposal's seats). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
 

@@ -36,6 +36,13 @@ from travel_scout.money import Money
 from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
+    CashFareError,
+    CashFareResult,
+    CashFlight,
+    CashResult,
+    CashSearch,
+    CashSearchRecord,
+    CashSegment,
     Fare,
     FoundSeats,
     Outcome,
@@ -746,3 +753,76 @@ def test_a_thread_stored_before_cash_briefs_reads_as_an_award_thread(client):
 
     assert back.kind is None
     assert back.brief_kind == BriefKind.AWARD
+
+
+def made_up_cash_search(day: int = 4, cabin: Cabin = Cabin.ECONOMY) -> CashSearch:
+    return CashSearch("DEN", "/m/04jpl", date(2027, 5, day), cabin)
+
+
+def test_cash_search_tries_come_back_oldest_first_from_the_time_asked(client):
+    noon = datetime(2027, 5, 4, 12, tzinfo=UTC)
+    tries = [
+        CashSearchRecord("b1", made_up_cash_search(), noon, failure=CashFareError.BLOCKED),
+        CashSearchRecord("b2", made_up_cash_search(5, Cabin.PREMIUM_ECONOMY), noon - timedelta(hours=1)),
+        CashSearchRecord("b1", made_up_cash_search(), noon + timedelta(minutes=30)),
+        CashSearchRecord("b1", made_up_cash_search(6), noon - timedelta(days=1)),
+    ]
+    for record in tries:
+        storage(client).record_cash_search(record)
+
+    assert storage(client).cash_search_records(since=noon - timedelta(hours=1)) == [
+        tries[1],
+        tries[0],
+        tries[2],
+    ]
+
+
+def test_a_cash_search_try_expires_after_30_days(client):
+    from travel_scout.dynamodb import TTL_ATTRIBUTE
+
+    noon = datetime(2027, 5, 4, 12, tzinfo=UTC)
+    storage(client).record_cash_search(CashSearchRecord("b1", made_up_cash_search(), noon))
+
+    [item] = client.scan(TableName=TABLE)["Items"]
+    assert int(item[TTL_ATTRIBUTE]["N"]) == int((noon + timedelta(days=30)).timestamp())
+
+
+def test_every_good_cash_result_is_kept_per_brief_oldest_seen_first(client):
+    seen = datetime(2027, 5, 4, 8, tzinfo=UTC)
+    flight = CashFlight(
+        price=Decimal("1234.50"),
+        currency="USD",
+        stops=1,
+        duration_minutes=655,
+        segments=(
+            CashSegment("ZZ", "ZZ101", "DEN", "XXA", "2027-05-04T09:00:00", "2027-05-04T15:00:00", "economy"),
+            CashSegment("ZZ", "ZZ202", "XXA", "LHR", "2027-05-04T17:00:00", "2027-05-05T07:55:00", "economy"),
+        ),
+        cabin_matches=True,
+    )
+    first = CashResult(
+        made_up_cash_search(),
+        seen,
+        CashFareResult(
+            flights=(flight,),
+            price_level="typical",
+            lowest_price=Decimal("1100"),
+            search_url="https://www.google.com/travel/flights?tfs=made-up",
+            credits=5,
+        ),
+    )
+    later = replace(first, seen_at=seen + timedelta(days=1))
+    other = replace(first, search=made_up_cash_search(5))
+    for result in (later, first, other):
+        storage(client).save_cash_result("b1", result)
+    storage(client).save_cash_result("b2", first)
+
+    assert storage(client).cash_results("b1") == [first, other, later]
+    assert storage(client).cash_results("b3") == []
+
+
+def test_a_cash_notice_is_added_once(client):
+    assert storage(client).add_cash_notice("b1", "allowance 2027-05-04") is True
+    assert storage(client).add_cash_notice("b1", "allowance 2027-05-04") is False
+    assert storage(client).add_cash_notice("b2", "allowance 2027-05-04") is True
+    assert storage(client).add_cash_notice("b1", "allowance 2027-05-05") is True
