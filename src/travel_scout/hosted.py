@@ -39,10 +39,11 @@ from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD, Engine
 from travel_scout.eventbridge import BUSY_RULES_VARIABLE, EventBridgeSchedules, rule_names
-from travel_scout.firecrawl import FirecrawlPositioningPrices
+from travel_scout.firecrawl import FirecrawlPlaces, FirecrawlPositioningPrices
 from travel_scout.seats_aero import SeatsAeroAwardSource
 from travel_scout.spend import (
     FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER,
+    CASH,
     POSITIONING,
     FirecrawlCreditCounter,
     MonthlySpend,
@@ -160,6 +161,11 @@ def hosted_jobs(environ=os.environ) -> tuple[Engine, FirecrawlCreditCounter]:
         app_url=environ.get(APP_URL_VARIABLE, ""),
         spend_cap_usd=_decimal(environ, SPEND_CAP_VARIABLE, MONTHLY_SPEND_CAP_USD),
         schedules=EventBridgeSchedules(rule_names(environ.get(BUSY_RULES_VARIABLE))),
+        # City lookups serve Cash Briefs, so their credits count as cash.
+        places=FirecrawlPlaces(
+            api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]),
+            on_credits=counter.for_use(CASH),
+        ),
     )
     return engine, counter
 

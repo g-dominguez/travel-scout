@@ -7,7 +7,10 @@ from travel_scout.brief import (
     BookingGroup,
     Cabin,
     CardProgram,
+    CashBrief,
     CashLimit,
+    CashPlace,
+    Party,
     PointsLimit,
     Reach,
 )
@@ -74,4 +77,24 @@ def solo_brief() -> Brief:
         arrive_by=date(2027, 3, 4),
         points_limits={J: PointsLimit(90_000)},
         cash_limit=CashLimit(usd=400),
+    )
+
+
+def cash_brief() -> CashBrief:
+    """Two adults and a child on cash fares, Denver to any London airport,
+    economy or premium economy, a three-day window."""
+    return CashBrief(
+        owner_id="planner-1",
+        origin=CashPlace(airports=("DEN",)),
+        destination=CashPlace(
+            city_code="/m/04jpl",
+            name="London, United Kingdom",
+            city_airports=("LHR", "LGW"),
+        ),
+        leave_no_earlier_than=date(2027, 5, 4),
+        arrive_by=date(2027, 5, 6),
+        party=Party(adults=2, children=1),
+        acceptable_cabins=(Y, PE),
+        cash_limit_usd=2_400,
+        preferences=("morning departures",),
     )

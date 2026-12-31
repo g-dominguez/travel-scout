@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
-from travel_scout.brief import Brief, BriefHistory, Cabin
+from travel_scout.brief import Brief, BriefHistory, Cabin, Party
 from travel_scout.money import Money
 from travel_scout.proposal import Proposal
 from travel_scout.transfer_partners import TransferPartnerList
@@ -153,16 +153,6 @@ class PositioningPrices(Protocol):
 
 
 @dataclass(frozen=True)
-class Party:
-    """Who a cash fare is for. Google allows 9 in all."""
-
-    adults: int
-    children: int = 0
-    infants_in_seat: int = 0
-    infants_on_lap: int = 0
-
-
-@dataclass(frozen=True)
 class CashSegment:
     airline: str  # IATA code of the airline selling it
     flight_number: str
@@ -225,6 +215,28 @@ class CashFares(Protocol):
         airport code or a Google city id. `airlines` holds IATA codes or
         alliances (ONEWORLD, SKYTEAM, STAR_ALLIANCE). Raises CashFareError if
         the search failed."""
+        ...
+
+
+@dataclass(frozen=True)
+class PlaceSuggestion:
+    """A place Google Flights suggests for a name: a city (its `id` is a Google
+    city code such as "/m/0abc1") or an airport (its `id` is the IATA code)."""
+
+    id: str
+    kind: str  # "city" or "airport"
+    name: str  # e.g. "London, United Kingdom" or "Heathrow Airport"
+    city: str  # the city it is in or is
+
+
+class PlaceLookupError(Exception):
+    """A place lookup failed. Never means "no such place"."""
+
+
+class PlaceFinder(Protocol):
+    def suggest(self, query: str) -> list[PlaceSuggestion]:
+        """Google Flights' cities and airports for a name, in Google's order.
+        Raises PlaceLookupError if the lookup failed."""
         ...
 
 

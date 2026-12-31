@@ -40,8 +40,9 @@ def make_engine(model: FakeModel, award_source: FakeAwardSource | None = None) -
 
 
 def extracted(*values: dict, vague: tuple[dict, ...] = ()) -> str:
-    """A recorded extraction reply from the model."""
-    return json.dumps({"values": list(values), "vague": list(vague)})
+    """A recorded extraction reply from the model for an award Brief. Its
+    kind matters only while the thread's kind isn't known yet."""
+    return json.dumps({"kind": "award", "values": list(values), "vague": list(vague)})
 
 
 def asks(message) -> list[tuple[str, str]]:

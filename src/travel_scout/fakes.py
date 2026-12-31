@@ -13,6 +13,8 @@ from travel_scout.ports import (
     AwardSourceError,
     CashFareError,
     CashFareResult,
+    PlaceLookupError,
+    PlaceSuggestion,
     Email,
     Fare,
     FoundSeats,
@@ -144,6 +146,23 @@ class FakeCashFares:
             search_url="https://www.google.com/travel/flights?tfs=made-up",
             credits=self._credits,
         )
+
+
+class FakePlaces:
+    """Place suggestions from a dictionary keyed by the name looked up.
+    Missing means Google suggested nothing. Records each name in `queries`.
+    Set `failing` to fail every lookup."""
+
+    def __init__(self, places: dict[str, list[PlaceSuggestion]] | None = None) -> None:
+        self._places = places or {}
+        self.queries: list[str] = []
+        self.failing = False
+
+    def suggest(self, query: str) -> list[PlaceSuggestion]:
+        self.queries.append(query)
+        if self.failing:
+            raise PlaceLookupError("made-up failure")
+        return list(self._places.get(query, []))
 
 
 class FakeModel:

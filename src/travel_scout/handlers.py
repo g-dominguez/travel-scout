@@ -39,7 +39,7 @@ def pick_searches(event, context) -> dict:
     e = engine()
     e.pick_searches()
     summary = {}
-    for brief_id in e.running_brief_ids():
+    for brief_id in e.running_award_brief_ids():
         picks = e.todays_searches(brief_id)
         summary[brief_id] = (
             {"picked": 0, "note": "no picks today; searches the Brief's own route"}
@@ -53,7 +53,7 @@ def run_searches(event, context) -> dict:
     e = engine()
     e.run_due_searches()
     summary = {}
-    for brief_id in e.running_brief_ids():
+    for brief_id in e.running_award_brief_ids():
         share = e.call_share(brief_id)
         summary[brief_id] = {
             "calls_today": share.used_today,
@@ -67,7 +67,7 @@ def build_proposals(event, context) -> dict:
     e.build_proposals()
     summary = {
         brief_id: {"proposals": len(e.proposals(brief_id))}
-        for brief_id in e.running_brief_ids()
+        for brief_id in e.running_award_brief_ids()
     }
     return _done("build_proposals", summary, warnings=_spend(e) + e.warnings())
 

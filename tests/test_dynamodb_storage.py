@@ -688,3 +688,61 @@ def test_stretch_questions_come_back_by_number_and_a_save_replaces_one(client):
         question(10),
     ]
     assert storage(client).stretch_questions("brief-2") == []
+
+
+def test_a_cash_brief_comes_back_as_a_cash_brief_beside_award_versions(client):
+    from briefs import cash_brief
+
+    history = BriefHistory(cash_brief())
+    history.revise(replace(cash_brief(), every_other_day=True, max_stops=1, airlines=("ONEWORLD",)))
+    history.approve(2)
+    brief_id = storage(client).add_brief(history)
+    award = storage(client).add_brief(BriefHistory(solo_brief()))
+
+    back = storage(client).brief(brief_id)
+
+    assert back.versions == history.versions
+    assert back.approved_version == 2
+    assert storage(client).brief(award).versions == (solo_brief(),)
+
+
+def test_a_cash_thread_comes_back_with_its_kind_and_draft(client):
+    from travel_scout.brief import CashPlace, Party
+    from travel_scout.cash_chat import CashDraft
+    from travel_scout.chat import BriefKind
+
+    thread = replace(
+        made_up_thread(),
+        kind=BriefKind.CASH,
+        cash=CashDraft(
+            origin=CashPlace(airports=("DEN", "COS")),
+            destination=CashPlace(city_code="/m/04jpl", name="London", city_airports=("LHR",)),
+            party=Party(adults=2, infants_on_lap=1),
+            acceptable_cabins=(Cabin.ECONOMY,),
+            avoid_connections=("ORD",),
+            place_words={"origin": "Denver area"},
+        ),
+    )
+    thread_id = storage(client).add_thread(thread)
+
+    assert storage(client).thread(thread_id) == thread
+
+
+def test_a_thread_stored_before_cash_briefs_reads_as_an_award_thread(client):
+    from travel_scout.chat import BriefKind
+
+    thread_id = storage(client).add_thread(made_up_thread())
+    item = client.get_item(
+        TableName=TABLE, Key={"pk": {"S": "THREAD"}, "sk": {"S": thread_id}}
+    )["Item"]
+    data = json.loads(zlib.decompress(item["data"]["B"]))
+    del data["kind"], data["cash"]
+    client.put_item(
+        TableName=TABLE,
+        Item={**item, "data": {"B": zlib.compress(json.dumps(data).encode())}},
+    )
+
+    back = storage(client).thread(thread_id)
+
+    assert back.kind is None
+    assert back.brief_kind == BriefKind.AWARD

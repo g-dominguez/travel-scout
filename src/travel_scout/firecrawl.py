@@ -14,6 +14,9 @@ Uses Firecrawl's v2 API:
 
 - Cash fares: Google Flights through Alexandria, as for Positioning flights,
   with the whole party, any cabin and Google's filters.
+- Places: Google Flights' place suggestions (capability
+  `flights/suggest_places`), which turn a city name in a Cash Brief into a
+  Google city code.
 
 Every call's credits, failed calls included when Firecrawl reports them, are
 passed to `on_credits`, so they can be kept per day and use and counted
@@ -40,6 +43,8 @@ from travel_scout.ports import (
     Model,
     ModelError,
     Party,
+    PlaceLookupError,
+    PlaceSuggestion,
     PositioningPriceError,
     Price,
 )
@@ -350,6 +355,40 @@ class FirecrawlCashFares:
             search_url=data.get("search_url") or "https://www.google.com/travel/flights",
             credits=credits,
         )
+
+
+class FirecrawlPlaces:
+    """A PlaceFinder backed by Google Flights' place suggestions."""
+
+    def __init__(
+        self,
+        api_key: Callable[[], str | None] = api_key_from_environment,
+        *,
+        urlopen=urllib.request.urlopen,
+        on_credits: Callable[[int], None] = lambda credits: None,
+    ) -> None:
+        self._client = FirecrawlClient(api_key, urlopen=urlopen, on_credits=on_credits)
+
+    def suggest(self, query: str) -> list[PlaceSuggestion]:
+        try:
+            data, _ = self._client.run(
+                "flights-google-com", "flights/suggest_places", {"query": query}
+            )
+        except FirecrawlError as e:
+            raise PlaceLookupError(str(e)) from None
+        found = []
+        for raw in data.get("places") or []:
+            if not isinstance(raw, dict) or not raw.get("id") or not raw.get("kind"):
+                continue
+            found.append(
+                PlaceSuggestion(
+                    id=str(raw["id"]),
+                    kind=str(raw["kind"]),
+                    name=str(raw.get("name") or raw["id"]),
+                    city=str(raw.get("city") or ""),
+                )
+            )
+        return found
 
 
 def _cash_flight(raw) -> CashFlight | None:

@@ -233,7 +233,7 @@ def test_the_chat_api_is_throttled_and_logged_and_answers_only_the_page(template
     assert "DomainName" in json.dumps(origin)
 
 
-def test_the_chat_lambda_reads_the_table_the_model_and_only_the_seats_aero_secret(template):
+def test_the_chat_lambda_reads_the_table_the_model_and_the_two_secrets_it_needs(template):
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {"Handler": "travel_scout.chat_api.handler", "Timeout": 29},
@@ -243,17 +243,20 @@ def test_the_chat_lambda_reads_the_table_the_model_and_only_the_seats_aero_secre
     jobs = {
         a for a in actions(role_statements(template, "RunSearches")) if a.startswith("dynamodb:")
     }
-    assert table == jobs  # the same calls the DynamoDB adapter makes
+    # The same calls the DynamoDB adapter makes, plus keeping the Firecrawl
+    # credits a city lookup spends.
+    assert table == jobs | {"dynamodb:UpdateItem"}
     assert "bedrock:InvokeModel" in actions(statements)
-    # Opening a Proposal rechecks its seats on seats.aero; nothing in the chat
-    # prices Positioning, so it never reads the Firecrawl key.
-    secrets = [
+    # Opening a Proposal rechecks its seats on seats.aero; a city in a Cash
+    # Brief is looked up on Google Flights through Firecrawl.
+    secrets = sorted(
         json.dumps(s["Resource"])
         for s in statements
         if "secretsmanager:GetSecretValue" in actions([s])
-    ]
-    assert len(secrets) == 1
-    assert "travel-scout/seats-aero-api-key-??????" in secrets[0]
+    )
+    assert len(secrets) == 2
+    assert "travel-scout/firecrawl-api-key-??????" in secrets[0]
+    assert "travel-scout/seats-aero-api-key-??????" in secrets[1]
 
 
 def test_the_page_is_served_from_a_private_bucket_through_cloudfront(template):
