@@ -51,7 +51,7 @@ export function App() {
       {error && <p className="error">{error}</p>}
       {path !== undefined &&
         (threadId ? (
-          <ThreadPage key={threadId} threadId={threadId} />
+          <ThreadPage key={threadId} threadId={threadId} back={() => go("/")} />
         ) : (
           <ThreadList open={(id) => go(`/briefs/${encodeURIComponent(id)}`)} />
         ))}
