@@ -456,6 +456,13 @@ class Storage(Protocol):
 
     def build_inputs(self, brief_id: str) -> object | None: ...
 
+    def save_builds_short(self, brief_id: str, count: int) -> None:
+        """How many of a Brief's builds in a row, up to the latest, didn't
+        finish Positioning. 0 once one does."""
+        ...
+
+    def builds_short(self, brief_id: str) -> int: ...
+
     def save_positioning_price(
         self, key: tuple, value: object, saved_at: datetime
     ) -> None:

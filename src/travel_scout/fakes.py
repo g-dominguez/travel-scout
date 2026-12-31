@@ -282,6 +282,7 @@ class InMemoryStorage:
         self._search_records: list[SearchRecord] = []
         self._transfer_partners: TransferPartnerList | None = None
         self._build_inputs: dict[str, object] = {}
+        self._builds_short: dict[str, int] = {}
         self._positioning_prices: dict[tuple, tuple[object, datetime]] = {}
         self._search_picks: dict[str, SearchPicks] = {}
         self._alert_histories: dict[str, AlertHistory] = {}
@@ -339,6 +340,12 @@ class InMemoryStorage:
 
     def build_inputs(self, brief_id: str) -> object | None:
         return self._build_inputs.get(brief_id)
+
+    def save_builds_short(self, brief_id: str, count: int) -> None:
+        self._builds_short[brief_id] = count
+
+    def builds_short(self, brief_id: str) -> int:
+        return self._builds_short.get(brief_id, 0)
 
     def save_positioning_price(
         self, key: tuple, value: object, saved_at: datetime

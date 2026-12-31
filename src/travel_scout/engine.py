@@ -150,6 +150,10 @@ LEG_CALLS_A_DAY = 150
 """The most of the day's calls connecting-leg award lookups may use, so the
 long-haul searches always keep the rest. Past it a leg is priced in cash."""
 
+BUILDS_SHORT_BEFORE_ALERTING = 3
+"""Flight alerts wait while the latest build fell short of finishing
+Positioning, until this many in a row have; then the latest build's go out."""
+
 RECHECK_REUSE = timedelta(minutes=10)
 """A Proposal opened again this soon after a recheck spends no new call."""
 
@@ -702,6 +706,8 @@ class Engine:
                 # Otherwise the next build tries again: the model call, a
                 # price lookup or an award Positioning search fell short.
                 self._storage.save_build_inputs(brief_id, inputs)
+            short = 0 if complete else self._storage.builds_short(brief_id) + 1
+            self._storage.save_builds_short(brief_id, short)
 
     def _refresh_last_seen(
         self,
@@ -1007,6 +1013,10 @@ class Engine:
         send its weekly summary when one is due. Ended Briefs get neither. Returns how many emails each running Brief got."""
         sent = {}
         for brief_id, brief in self._running_award_briefs():
+            # A build that fell short can keep or drop Proposals the next one
+            # won't, so flight alerts wait for one that finishes, though not
+            # past a few in a row, so a long outage can't hide new seats.
+            short = self._storage.builds_short(brief_id)
             decision = decide_alerts(
                 brief,
                 self._storage.proposals(brief_id),
@@ -1014,6 +1024,7 @@ class Engine:
                 now=self._clock.now(),
                 to=self._planner_email,
                 thread_link=self.thread_link(brief_id),
+                hold_flight_alerts=0 < short < BUILDS_SHORT_BEFORE_ALERTING,
             )
             for email in decision.emails:
                 self._mailer.send(email)
@@ -1646,19 +1657,27 @@ def _count(n: int, noun: str) -> str:
 
 
 class _FailureNoting:
-    """Positioning prices that count and log each lookup that failed, with
-    what it looked up and why. Messages never hold the API key."""
+    """Positioning prices for one build that count and log each lookup that
+    failed, with what it looked up and why. A lookup that failed isn't tried
+    again in the same build, which would only add to a rate limit; the next
+    build tries it again. Messages never hold the API key."""
 
     def __init__(self, prices: PositioningPrices, brief_id: str) -> None:
         self._prices = prices
         self._brief_id = brief_id
-        self.failed = 0
+        self._failures: dict[str, PositioningPriceError] = {}
+
+    @property
+    def failed(self) -> int:
+        return len(self._failures)
 
     def _call(self, what: str, look_up, *args):
+        if what in self._failures:
+            raise self._failures[what]
         try:
             return look_up(*args)
         except PositioningPriceError as e:
-            self.failed += 1
+            self._failures[what] = e
             logger.warning(
                 "Positioning for Brief %s: price lookup %s failed (%s)",
                 self._brief_id, what, e,

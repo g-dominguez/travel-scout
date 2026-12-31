@@ -47,13 +47,21 @@ def decide_alerts(
     now: datetime,
     to: str,
     thread_link: str,
+    hold_flight_alerts: bool = False,
 ) -> AlertDecision:
+    """`hold_flight_alerts` sends no flight alert and leaves what the history
+    says about each flight as it was; a weekly summary still goes out."""
     flights = {
         key: replace(flight, on_the_list=False)
         for key, flight in history.flights.items()
     }
     alerts: list[tuple[str, Proposal]] = []
-    for p in proposals:
+    if hold_flight_alerts:
+        flights = dict(history.flights)
+        proposals_to_alert: Sequence[Proposal] = ()
+    else:
+        proposals_to_alert = proposals
+    for p in proposals_to_alert:
         key = flight_key(p)
         last = history.flights.get(key)
         old_key = old_flight_key(p)

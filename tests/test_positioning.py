@@ -81,11 +81,12 @@ class World:
         self.model = FakeModel(list(replies))
         self.clock = FakeClock(NOW)
         self.storage = InMemoryStorage()
+        self.mailer = FakeMailer()
         self.engine = Engine(
             award_source=self.award_source,
             positioning_prices=self.prices,
             model=self.model,
-            mailer=FakeMailer(),
+            mailer=self.mailer,
             clock=self.clock,
             storage=self.storage,
             spend_meter=FakeSpendMeter(),
@@ -487,6 +488,29 @@ def test_after_a_failed_price_call_the_next_build_prices_again_with_the_same_sea
     assert proposal.positioning[0].cost == usd("950")
 
 
+def test_a_failed_price_lookup_is_not_tried_again_in_the_same_build():
+    prices = FakePositioningPrices()
+    prices.failing = True
+    world = World(two_flights_to_new_york(), prices, replies=[both_end_by_flight()])
+
+    world.run()
+
+    lookups = [c for c in prices.calls if c[:4] == ("flight_fares", "JFK", "LAX", JULY_18)]
+    assert len(lookups) == 1
+
+
+def test_a_price_lookup_that_failed_in_one_build_is_tried_in_the_next():
+    prices = FakePositioningPrices()
+    prices.failing = True
+    world = World(award(), prices, replies=[end_by_flight()] * 2)
+    world.run()
+
+    world.run()
+
+    lookups = [c for c in prices.calls if c[:4] == ("flight_fares", "JFK", "LAX", JULY_18)]
+    assert len(lookups) == 2
+
+
 def test_once_calls_are_back_the_next_build_tries_the_award_positioning_it_skipped():
     seats = award() + award(
         origin="JFK", destination="LAX", flight_numbers="XX9", points_per_seat=40_000,
@@ -790,3 +814,69 @@ def test_a_build_that_finishes_logs_no_warning(caplog):
     world.run()
 
     assert warnings(caplog) == []
+
+
+# --- No alerts from a build that falls short ------------------------------------
+# A build that falls short can keep or drop Proposals the next one won't, so
+# its alerts would come and go. Alerts wait for a build that finishes, but not
+# past 3 in a row that fall short, so a long outage can't hide new seats.
+
+
+def alerts(world) -> list[str]:
+    return [e.subject for e in world.mailer.sent if "weekly summary" not in e.subject]
+
+
+def failing_prices() -> FakePositioningPrices:
+    prices = FakePositioningPrices()
+    prices.failing = True
+    return prices
+
+
+def test_a_build_that_falls_short_sends_no_alert():
+    world = World(award(), failing_prices(), replies=[end_by_flight()])
+    world.run()
+
+    world.engine.send_alerts()
+
+    assert alerts(world) == []
+
+
+def test_the_next_build_that_finishes_sends_the_alert():
+    prices = failing_prices()
+    world = World(award(), prices, replies=[end_by_flight()] * 2)
+    world.run()
+    world.engine.send_alerts()
+
+    prices.failing = False
+    world.run()
+    world.engine.send_alerts()
+
+    assert len(alerts(world)) == 1
+
+
+def test_after_3_builds_in_a_row_fall_short_the_alert_goes_out():
+    world = World(award(), failing_prices(), replies=[end_by_flight()] * 3)
+    for _ in range(2):
+        world.run()
+        world.engine.send_alerts()
+    assert alerts(world) == []
+
+    world.run()
+    world.engine.send_alerts()
+
+    assert len(alerts(world)) == 1
+
+
+def test_the_weekly_summary_goes_out_while_alerts_wait():
+    world = World(award(), FakePositioningPrices(), replies=[end_by_flight()])
+    world.run()
+    world.engine.send_alerts()
+    world.model.failing = True
+    world.found(award(points_per_seat=54_000))
+    world.run()
+
+    world.clock.advance(timedelta(days=7))
+    world.engine.send_alerts()
+
+    subjects = [e.subject for e in world.mailer.sent]
+    assert len(subjects) == 2 and "weekly summary" in subjects[1]

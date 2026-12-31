@@ -221,6 +221,12 @@ class DynamoDbStorage:
     def build_inputs(self, brief_id: str) -> BuildInputs | None:
         return self._get(_of(brief_id), "BUILD_INPUTS", BuildInputs)
 
+    def save_builds_short(self, brief_id: str, count: int) -> None:
+        self._put(_of(brief_id), "BUILDS_SHORT", count)
+
+    def builds_short(self, brief_id: str) -> int:
+        return self._get(_of(brief_id), "BUILDS_SHORT", int) or 0
+
     # --- Saved Positioning prices ----------------------------------------------
 
     def save_positioning_price(
