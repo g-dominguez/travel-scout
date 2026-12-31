@@ -5,7 +5,7 @@ The model ID comes from the TRAVEL_SCOUT_MODEL_ID environment variable, or
 DEFAULT_MODEL_ID. Newer Claude models on Bedrock are called through an
 inference profile ID (the `us.` prefix) rather than the bare model ID. When
 hosted, it is the ARN of Scout's own tagged application inference profile,
-so the spend cap counts the calls (issue #73). AWS
+so the calls' cost shows as Scout's (issue #73). AWS
 credentials and the Region come from the usual boto3 sources (the Lambda role
 and AWS_REGION when hosted).
 """

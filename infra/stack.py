@@ -11,8 +11,10 @@ Each job is one Lambda with its own role, granted only what its Engine
 operation touches. The seats.aero and Firecrawl keys stay in Secrets Manager;
 the Lambdas get the secret names and read the values at run time.
 
-Every resource carries the spend cap's cost tag, and the model is called
-through an application inference profile that carries it too (issue #73).
+Every resource carries COST_TAG, so Cost Explorer can show how much of the
+account's spend is Scout's (issue #73). The model is called through an
+application inference profile that carries it too. The spend cap itself
+still counts the whole account.
 """
 
 from dataclasses import dataclass
@@ -32,7 +34,7 @@ from aws_cdk import aws_ses as ses
 from constructs import Construct
 
 from chat import WebApp, add_chat
-from spend_cap import COST_TAG_KEY, COST_TAG_VALUE, SpendCap
+from spend_cap import SpendCap
 from travel_scout.aws_spend import DEFAULT_BUDGET_NAME
 from travel_scout.bedrock import DEFAULT_MODEL_ID, MODEL_ID_VARIABLE
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD
@@ -51,6 +53,10 @@ SOURCE = Path(__file__).resolve().parent.parent / "src"
 
 # Cross-Region inference profile IDs start with a geography, e.g. "us.".
 PROFILE_GEOGRAPHIES = ("us", "eu", "apac", "jp", "au", "ca", "us-gov", "global")
+
+# Activated once as a cost allocation tag (docs/deploy.md).
+COST_TAG_KEY = "Project"
+COST_TAG_VALUE = "travel-scout"
 
 
 @dataclass(frozen=True)
@@ -117,7 +123,7 @@ class TravelScoutStack(Stack):
         self, scope: Construct, construct_id: str, *, settings: Settings, **kwargs
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
-        # The spend cap's budget counts only what carries this tag.
+        # Scout's share of the account's costs, in Cost Explorer.
         Tags.of(self).add(COST_TAG_KEY, COST_TAG_VALUE)
 
         self.table = dynamodb.Table(
@@ -379,7 +385,8 @@ class TravelScoutStack(Stack):
     def _add_model_profile(self, model_id: str) -> bedrock.CfnApplicationInferenceProfile:
         """An application inference profile for the configured model: Bedrock
         bills calls made through it with its tags, which a system-defined
-        profile (the `us.` IDs) can't carry. It routes to the same Regions as
+        profile (the `us.` IDs) can't carry, so the model's cost shows as
+        Scout's. It routes to the same Regions as
         the profile it copies, or to this Region for a bare model ID. Its
         name includes the model, so changing the model makes a new profile
         without a name clash."""
@@ -401,7 +408,7 @@ class TravelScoutStack(Stack):
             "ModelProfile",
             inference_profile_name="travel-scout-" + model_id.replace(".", "-").replace(":", "-"),
             # Letters, digits and single separators only (the resource's pattern).
-            description="Travel Scout model calls tagged for the spend cap",
+            description="Travel Scout model calls tagged as Scout costs",
             model_source=bedrock.CfnApplicationInferenceProfile.InferenceProfileModelSourceProperty(
                 copy_from=source
             ),

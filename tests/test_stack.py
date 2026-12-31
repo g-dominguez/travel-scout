@@ -480,6 +480,10 @@ def with_email() -> Template:
 
 def test_a_monthly_25_dollar_cost_budget_emails_the_planner_at_80_percent(with_email):
     with_email.resource_count_is("AWS::Budgets::Budget", 1)
+    # The cap counts the whole account, not only Scout's tagged costs (#73).
+    [budget] = with_email.find_resources("AWS::Budgets::Budget").values()
+    assert "CostFilters" not in budget["Properties"]["Budget"]
+    assert "FilterExpression" not in budget["Properties"]["Budget"]
     with_email.has_resource_properties(
         "AWS::Budgets::Budget",
         {
@@ -489,8 +493,6 @@ def test_a_monthly_25_dollar_cost_budget_emails_the_planner_at_80_percent(with_e
                 "TimeUnit": "MONTHLY",
                 "BudgetLimit": {"Amount": 25, "Unit": "USD"},
                 "CostTypes": {"IncludeCredit": False, "IncludeRefund": False},
-                # Only Scout's costs, not the whole account's (issue #73).
-                "CostFilters": {"TagKeyValue": ["user:Project$travel-scout"]},
             },
             "NotificationsWithSubscribers": [
                 {

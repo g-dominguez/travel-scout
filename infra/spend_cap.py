@@ -5,13 +5,6 @@ The Engine counts AWS spend from this budget plus Firecrawl credits kept on
 the table (see `travel_scout.aws_spend` and `travel_scout.spend`). The
 budget itself sees only AWS costs, so its 80% email doesn't include
 Firecrawl; the switch at 100% does.
-
-The budget counts only costs tagged COST_TAG (issue #73), not the whole
-account, which other projects share. The stack puts the tag on every
-resource it makes, and Bedrock calls go through a tagged application
-inference profile so they carry it too. AWS counts a tag only once it is
-activated as a cost allocation tag, a one-time step outside the stack
-(docs/deploy.md).
 """
 
 from aws_cdk import Annotations, Stack
@@ -29,9 +22,6 @@ from travel_scout.aws_spend import (
 )
 
 ALARM_AT_PERCENT = 80
-
-COST_TAG_KEY = "Project"
-COST_TAG_VALUE = "travel-scout"
 
 
 class SpendCap(Construct):
@@ -87,9 +77,6 @@ class SpendCap(Construct):
                 budget_limit=budgets.CfnBudget.SpendProperty(
                     amount=float(cap_usd), unit="USD"
                 ),
-                # Only Scout's costs. CostFilters rather than FilterExpression,
-                # which can't be combined with CostTypes.
-                cost_filters={"TagKeyValue": [f"user:{COST_TAG_KEY}${COST_TAG_VALUE}"]},
                 # Usage before credits and refunds, so promotional credits
                 # don't hide what the project really costs.
                 cost_types=budgets.CfnBudget.CostTypesProperty(
