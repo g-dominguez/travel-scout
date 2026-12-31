@@ -12,16 +12,27 @@ from enum import Enum
 from travel_scout.alerts import decide_alerts
 from travel_scout.proposal_days import group_by_day
 from travel_scout.picks_view import NO_PICKS_VIEW, picks_view
+from travel_scout import cash_chat
 from travel_scout.brief import (
+    AnyBrief,
     Brief,
     BriefHistory,
     Cabin,
+    CashBrief,
     EndReason,
     InvalidBrief,
     PointsLimit,
+    validate,
+)
+from travel_scout.cash_allowance import (
+    DAILY_CASH_CREDITS,
+    allowance_refusal,
+    credits_a_day,
 )
 from travel_scout.chat import (
+    KIND_QUESTION,
     BriefCard,
+    BriefKind,
     Message,
     MessageKind,
     StretchAnswer,
@@ -30,15 +41,20 @@ from travel_scout.chat import (
     ThreadStatus,
     ThreadView,
     UnreadableReply,
+    Ask,
     apply_extraction,
     brief_from,
     card_rows,
+    cash_extraction_prompt,
     default_question,
     extraction_prompt,
+    kind_and_values_prompt,
     missing,
     question_prompt,
+    question_text,
     reach_notes,
     read_extraction,
+    read_kind,
     title_of,
     with_vague_words,
 )
@@ -54,6 +70,8 @@ from travel_scout.ports import (
     Model,
     ModelError,
     Outcome,
+    PlaceFinder,
+    PlaceLookupError,
     PositioningPriceError,
     PositioningPrices,
     Schedules,
@@ -171,6 +189,7 @@ class Engine:
         repeat_interval: timedelta = REPEAT_INTERVAL,
         leg_calls_a_day: int = LEG_CALLS_A_DAY,
         schedules: Schedules | None = None,
+        places: PlaceFinder | None = None,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
         chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
@@ -178,8 +197,11 @@ class Engine:
         `repeat_interval` is the least time between identical searches (see
         `REPEAT_INTERVAL`). `leg_calls_a_day` caps connecting-leg award
         lookups (see `LEG_CALLS_A_DAY`). `schedules` turns the busy jobs on
-        and off; None means they are always on, with nothing to switch."""
+        and off; None means they are always on, with nothing to switch.
+        `places` turns city names in a Cash Brief into Google city codes;
+        None means cities can't be looked up, so the chat asks for airports."""
         self._schedules = schedules
+        self._places = places
         self._leg_calls_a_day = leg_calls_a_day
         self._award_source = award_source
         self._positioning_prices = positioning_prices
@@ -198,10 +220,24 @@ class Engine:
         return self._storage.add_brief(BriefHistory(brief))
 
     def approve(self, brief_id: str, version: int) -> bool:
-        """Approve a Brief version so it runs. Raises InvalidBrief if it can't.
-        Once it is saved, turns the busy jobs on. Returns whether they are on;
-        if not, the approval still counts and the daily check turns them on."""
+        """Approve a Brief version so it runs. Raises InvalidBrief if it can't,
+        or, for a Cash Brief, if its searches don't fit the daily allowance
+        alongside the other running Cash Briefs. Once it is saved, turns the
+        busy jobs on. Returns whether they are on; if not, the approval
+        still counts and the daily check turns them on."""
         history = self._storage.brief(brief_id)
+        brief = history.versions[version - 1] if 1 <= version <= len(history.versions) else None
+        if isinstance(brief, CashBrief) and not validate(brief):
+            # Checked before approving, so a refused version is never marked
+            # approved. An invalid one is refused below with its reasons.
+            others = [
+                other
+                for other_id, other in self._running_briefs()
+                if other_id != brief_id and isinstance(other, CashBrief)
+            ]
+            refusal = allowance_refusal(brief, others, self._today())
+            if refusal:
+                raise InvalidBrief(refusal)
         history.approve(version)
         self._storage.save_brief(brief_id, history)
         if self._schedules is None:
@@ -231,8 +267,9 @@ class Engine:
         self._storage.save_brief(brief_id, history)
 
     def call_share(self, brief_id: str) -> CallShare:
-        """The Brief's even share of today's calls, and how many it has used."""
-        running = [running_id for running_id, _ in self._running_briefs()]
+        """The Brief's even share of today's calls, and how many it has used.
+        Only award Briefs share the calls."""
+        running = [running_id for running_id, _ in self._running_award_briefs()]
         calls_a_day = DAILY_CALLS // len(running) if brief_id in running else 0
         used_today = sum(
             1 for record in self._calls_today() if record.brief_id == brief_id
@@ -252,7 +289,7 @@ class Engine:
 
     def run_due_searches(self) -> None:
         self._end_briefs_past_arrive_by()
-        for brief_id, brief in self._running_briefs():
+        for brief_id, brief in self._running_award_briefs():
             if len(self._calls_today()) >= DAILY_CALLS:
                 return
             share = self.call_share(brief_id)
@@ -323,7 +360,7 @@ class Engine:
         if self.spend_cap_reached():
             return
         today = self._today()
-        for brief_id, brief in self._running_briefs():
+        for brief_id, brief in self._running_award_briefs():
             if self.todays_searches(brief_id) is not None:
                 continue
             share = self.call_share(brief_id)
@@ -419,7 +456,7 @@ class Engine:
         brief = self.running_brief(brief_id)
         if (
             picks is None
-            or brief is None
+            or not isinstance(brief, Brief)
             or picks.day != self._today()
             or picks.brief != brief
             or picks.programs != self._reachable_programs(brief)
@@ -481,7 +518,7 @@ class Engine:
         partners = self._storage.transfer_partners()
         if partners is None:
             return
-        for brief_id, brief in self._running_briefs():
+        for brief_id, brief in self._running_award_briefs():
             seats = self._current_seats(brief_id, brief)
             # Last Seen is left out: seats.aero refreshes it with nothing
             # else changed, and that alone needs no model call or prices.
@@ -805,7 +842,7 @@ class Engine:
         or worth a repeat, and send its weekly summary when one is due.
         Ended Briefs get neither. Returns how many emails each running Brief got."""
         sent = {}
-        for brief_id, brief in self._running_briefs():
+        for brief_id, brief in self._running_award_briefs():
             decision = decide_alerts(
                 brief,
                 self._storage.proposals(brief_id),
@@ -896,7 +933,7 @@ class Engine:
             if record.at.astimezone(timezone.utc).date() == today
         ]
 
-    def running_brief(self, brief_id: str) -> Brief | None:
+    def running_brief(self, brief_id: str) -> AnyBrief | None:
         """The version of the Brief that runs, or None if none is approved
         or the Brief has ended."""
         return self._storage.brief(brief_id).runnable()
@@ -905,8 +942,16 @@ class Engine:
         """The IDs of Briefs with an approved version that haven't ended."""
         return [brief_id for brief_id, _ in self._running_briefs()]
 
-    def _running_briefs(self) -> list[tuple[str, Brief]]:
-        """Each Brief with an approved version, paired with its ID."""
+    def running_award_brief_ids(self) -> list[str]:
+        """The IDs of running award Briefs: the ones the award jobs work on."""
+        return [brief_id for brief_id, _ in self._running_award_briefs()]
+
+    def _running_award_briefs(self) -> list[tuple[str, Brief]]:
+        return [(i, b) for i, b in self._running_briefs() if isinstance(b, Brief)]
+
+    def _running_briefs(self) -> list[tuple[str, AnyBrief]]:
+        """Each Brief of either kind with an approved version, paired with its
+        ID."""
         running = []
         for brief_id in self._storage.brief_ids():
             brief = self._storage.brief(brief_id).runnable()
@@ -924,9 +969,13 @@ class Engine:
         return thread_id
 
     def say(self, thread_id: str, text: str) -> None:
-        """A message from the Planner. The model reads it into values; code
-        asks for whatever required value is still missing, or shows the Brief
-        card once nothing is. A changed Brief is a new version to approve."""
+        """A message from the Planner. Until the thread's kind of Brief is
+        known, the model reads which kind it is (award or cash) along with
+        the values, from everything the Planner has written, and code asks
+        when it can't tell. Then the model reads each message into values;
+        code asks for whatever required value is still missing, or shows the
+        Brief card once nothing is. A changed Brief is a new version to
+        approve."""
         thread = self._storage.thread(thread_id).add(self._message(MessageKind.PLANNER, text))
         ended = self._ended(thread_id, thread)
         if ended is not None:
@@ -937,11 +986,17 @@ class Engine:
         if paused is not None:
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, paused)))
             return
+        kind = thread.brief_kind
         last = thread.last_question
+        asked = last.text if last else None
+        if kind is None:
+            prompt = kind_and_values_prompt(thread.planner_words, self._today())
+        elif kind == BriefKind.CASH:
+            prompt = cash_extraction_prompt(thread.cash, asked, text, self._today())
+        else:
+            prompt = extraction_prompt(thread.draft, asked, text, self._today())
         try:
-            reply = self._model.respond(
-                extraction_prompt(thread.draft, last.text if last else None, text, self._today())
-            )
+            reply = self._model.respond(prompt)
             values, vague = read_extraction(reply)
         except ModelError as e:
             logger.warning("Reading a message in thread %s: %s", thread_id, e)
@@ -956,37 +1011,95 @@ class Engine:
             note = "Travel Scout couldn't read that just now. Please send it again."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
             return
+        words = text
+        if kind is None:
+            kind = read_kind(reply)
+            if kind is None:
+                question = self._message(
+                    MessageKind.QUESTION, KIND_QUESTION, asks=(Ask("kind"),)
+                )
+                self._storage.save_thread(thread_id, thread.add(question))
+                return
+            # The values were read from every message so far, so check their
+            # quotes against all of them.
+            thread, words = replace(thread, kind=kind), thread.planner_words
+        if kind == BriefKind.CASH:
+            thread = self._read_cash(thread_id, thread, values, vague, words, text)
+        else:
+            thread = self._read_award(thread_id, thread, values, vague, words, text)
+        self._storage.save_thread(thread_id, thread)
+
+    def _read_award(self, thread_id, thread, values, vague, words, text) -> Thread:
         refused: list[str] = []
-        draft = apply_extraction(thread.draft, values, text, vague, notes=refused)
-        changed = draft != thread.draft
+        draft = apply_extraction(thread.draft, values, words, vague, notes=refused)
         notes = reach_notes(thread.draft, draft) + refused
+        changed = draft != thread.draft
         thread = replace(thread, draft=draft).add(
             *(self._message(MessageKind.NOTE, note) for note in notes)
         )
-        asks = with_vague_words(missing(draft), vague)
+        return self._ask_or_show_card(
+            thread_id,
+            thread,
+            asks=with_vague_words(missing(draft), vague),
+            changed=changed,
+            text=text,
+            make_brief=lambda: brief_from(draft, thread.owner_id),
+            rows=card_rows,
+            wording=question_text,
+            search="an award flight search",
+        )
+
+    def _read_cash(self, thread_id, thread, values, vague, words, text) -> Thread:
+        notes: list[str] = []
+        draft = cash_chat.apply_extraction(
+            thread.cash, values, words, vague, find_places=self._find_places, notes=notes
+        )
+        changed = draft != thread.cash
+        thread = replace(thread, cash=draft).add(
+            *(self._message(MessageKind.NOTE, note) for note in notes)
+        )
+        return self._ask_or_show_card(
+            thread_id,
+            thread,
+            asks=with_vague_words(cash_chat.missing(draft), vague),
+            changed=changed,
+            text=text,
+            make_brief=lambda: cash_chat.brief_from(draft, thread.owner_id),
+            rows=lambda brief: cash_chat.card_rows(brief, self._today()),
+            wording=cash_chat.question_text,
+            search="a cash fare search on Google Flights",
+        )
+
+    def _ask_or_show_card(
+        self, thread_id, thread, *, asks, changed, text, make_brief, rows, wording, search
+    ) -> Thread:
+        """Asks for what is missing, or shows the Brief card as a new version
+        if anything changed."""
         if asks:
-            thread = thread.add(
-                self._message(MessageKind.QUESTION, self._phrase(asks, text), asks=tuple(asks))
-            )
-        elif not changed and thread.card_version is not None:
-            thread = thread.add(
+            phrased = self._phrase(asks, text, wording, search)
+            return thread.add(self._message(MessageKind.QUESTION, phrased, asks=tuple(asks)))
+        if not changed and thread.card_version is not None:
+            return thread.add(
                 self._message(
                     MessageKind.NOTE,
                     "Nothing in the Brief changed. Its latest card is above.",
                 )
             )
-        else:
-            brief = brief_from(draft, thread.owner_id)
-            version = self._store_version(thread_id, thread, brief)
-            thread = replace(thread, card_version=version).add(
-                self._message(
-                    MessageKind.BRIEF_CARD,
-                    f"Here is the Brief, version {version}. "
-                    "Nothing runs until you tap Approve.",
-                    card=BriefCard(version, card_rows(brief)),
-                )
+        brief = make_brief()
+        version = self._store_version(thread_id, thread, brief)
+        return replace(thread, card_version=version).add(
+            self._message(
+                MessageKind.BRIEF_CARD,
+                f"Here is the Brief, version {version}. "
+                "Nothing runs until you tap Approve.",
+                card=BriefCard(version, rows(brief)),
             )
-        self._storage.save_thread(thread_id, thread)
+        )
+
+    def _find_places(self, query: str):
+        if self._places is None:
+            raise PlaceLookupError("no place lookup is configured")
+        return self._places.suggest(query)
 
     def approve_thread(self, thread_id: str, version: int) -> None:
         """The Planner tapped Approve on a Brief card. Only the latest card can
@@ -1010,18 +1123,22 @@ class Engine:
                     reasons=tuple(refused.reasons),
                 )
             else:
+                brief = self.running_brief(thread_id)
                 share = self.call_share(thread_id)
                 start = (
                     "Searches start on the next run"
                     if jobs_on
                     else "Searches start after the next daily check at 00:05 UTC"
                 )
-                reply = self._message(
-                    MessageKind.APPROVED,
-                    f"Version {version} approved. {start}, "
-                    f"within this Brief's share of {share.calls_a_day} calls a day.",
-                    version=version,
+                said = (
+                    f"Version {version} approved. Its cash searches use "
+                    f"{credits_a_day(brief, self._today())} of the "
+                    f"{DAILY_CASH_CREDITS} credits a day Cash Briefs share."
+                    if isinstance(brief, CashBrief)
+                    else f"Version {version} approved. {start}, "
+                    f"within this Brief's share of {share.calls_a_day} calls a day."
                 )
+                reply = self._message(MessageKind.APPROVED, said, version=version)
         self._storage.save_thread(thread_id, thread.add(reply))
 
     def thread(self, thread_id: str) -> ThreadView:
@@ -1043,6 +1160,8 @@ class Engine:
         proposals = self._storage.proposals(thread_id)
         now = self._clock.now()
         brief = history.versions[approved - 1] if approved is not None else None
+        if not isinstance(brief, Brief):
+            brief = None  # Cash Proposals aren't built yet, so none to show
         return ThreadView(
             thread_id=thread_id,
             owner_id=thread.owner_id,
@@ -1222,15 +1341,17 @@ class Engine:
             f"so I can't read new messages until next month. {still}"
         )
 
-    def _phrase(self, asks, text: str) -> str:
+    def _phrase(
+        self, asks, text: str, wording=question_text, search="an award flight search"
+    ) -> str:
         """The model words the questions code chose; code's own wording if
         the call fails."""
         try:
-            phrased = self._model.respond(question_prompt(asks, text)).strip()
+            phrased = self._model.respond(question_prompt(asks, text, wording, search)).strip()
         except ModelError as e:
             logger.warning("Wording a question: %s", e)
             phrased = ""
-        return phrased or default_question(asks)
+        return phrased or default_question(asks, wording)
 
     def _store_version(self, thread_id: str, thread: Thread, brief: Brief) -> int:
         """The Brief's version number, adding it as a new version if it differs

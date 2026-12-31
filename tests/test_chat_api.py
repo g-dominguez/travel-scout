@@ -18,7 +18,7 @@ from travel_scout.fakes import (
 )
 
 READ_NICE = json.dumps(
-    {"values": [{"field": "origin", "value": "NCE", "quote": "Nice"}], "vague": []}
+    {"kind": "award", "values": [{"field": "origin", "value": "NCE", "quote": "Nice"}], "vague": []}
 )
 
 

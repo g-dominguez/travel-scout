@@ -1,9 +1,12 @@
 """The Brief: what Travel Scout looks for, and the limits it works within.
 
 A Brief is one-way only: it has a starting point and a destination, and no
-return. See GLOSSARY.md for the terms used here.
+return. There are two kinds: an award Brief (`Brief`), searched on seats.aero
+and paid with points, and a Cash Brief (`CashBrief`), whose cash fares are
+searched on Google Flights. See GLOSSARY.md for the terms used here.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -90,12 +93,78 @@ class Brief:
         return _with_reach(self.destination, self.destination_reach)
 
 
+@dataclass(frozen=True)
+class Party:
+    """How many Travelers of each kind a cash fare is for. Google allows 9 in
+    all, at most one infant on a lap per adult and two infants per adult."""
+
+    adults: int
+    children: int = 0
+    infants_in_seat: int = 0
+    infants_on_lap: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.adults + self.children + self.infants_in_seat + self.infants_on_lap
+
+
+@dataclass(frozen=True)
+class CashPlace:
+    """One end of a Cash Brief: an airport, a short list of airports, or a
+    Google city code (one search covers all the city's airports). With a city
+    code, `name` is Google's name for the city and `city_airports` the airports
+    Google listed for it, shown to the Planner but not searched one by one."""
+
+    airports: tuple[str, ...] = ()
+    city_code: str | None = None
+    name: str = ""
+    city_airports: tuple[str, ...] = ()
+
+    @property
+    def search_ids(self) -> tuple[str, ...]:
+        """What each search names for this end: the city code, or each airport."""
+        return (self.city_code,) if self.city_code else self.airports
+
+    @property
+    def label(self) -> str:
+        """How the Planner sees it, e.g. "London, United Kingdom" or "LHR or LGW"."""
+        if self.city_code:
+            return self.name or self.city_code
+        return " or ".join(self.airports)
+
+
+@dataclass(frozen=True)
+class CashBrief:
+    """A Brief for cash fares. All Travelers fly on the same flights, in one
+    of the same Acceptable Cabins. The Cash Limit only flags fares over it."""
+
+    owner_id: str
+    origin: CashPlace
+    destination: CashPlace
+    leave_no_earlier_than: date
+    arrive_by: date
+    party: Party
+    acceptable_cabins: tuple[Cabin, ...]  # in order of preference
+    cash_limit_usd: int | None
+    arrive_by_stretch_days: int = 0
+    max_stops: int | None = None
+    airlines: tuple[str, ...] = ()  # IATA airline codes or alliances to keep
+    avoid_connections: tuple[str, ...] = ()  # connecting airports to avoid
+    preferences: tuple[str, ...] = field(default=())  # affect order only
+    every_other_day: bool = False  # search each departure date every other day
+
+
+AnyBrief = Brief | CashBrief
+
+
 def _with_reach(airport: str, reach: Reach | None) -> frozenset[str]:
     return frozenset({airport}) | (reach.airports if reach else frozenset())
 
 
-def validate(brief: Brief) -> list[str]:
+def validate(brief: AnyBrief) -> list[str]:
     """Return the reasons code can't check this Brief. Empty means valid."""
+    if isinstance(brief, CashBrief):
+        return _validate_cash(brief)
     reasons = []
     if not brief.owner_id.strip():
         reasons.append("No owner ID")
@@ -161,6 +230,110 @@ def validate(brief: Brief) -> list[str]:
         reasons.append(
             f'Stretch on "arrive by" is negative ({brief.arrive_by_stretch_days} days)'
         )
+    return reasons
+
+
+MOST_TRAVELERS = 9
+"""Google Flights prices at most 9 Travelers in one search."""
+
+
+ALLIANCES = ("ONEWORLD", "SKYTEAM", "STAR_ALLIANCE")
+"""The alliances a Cash Brief may keep, as Google Flights names them."""
+
+
+def _validate_cash(brief: CashBrief) -> list[str]:
+    reasons = []
+    if not brief.owner_id.strip():
+        reasons.append("No owner ID")
+    reasons += _place_reasons(brief.origin, "starting point")
+    reasons += _place_reasons(brief.destination, "destination")
+    if brief.origin.search_ids and set(brief.origin.search_ids) == set(
+        brief.destination.search_ids
+    ):
+        reasons.append("The starting point and the destination are the same")
+    if brief.arrive_by < brief.leave_no_earlier_than:
+        reasons.append(
+            f'"arrive by" ({brief.arrive_by}) is before '
+            f'"leave no earlier than" ({brief.leave_no_earlier_than})'
+        )
+    if brief.arrive_by_stretch_days < 0:
+        reasons.append(
+            f'Stretch on "arrive by" is negative ({brief.arrive_by_stretch_days} days)'
+        )
+    reasons += _party_reasons(brief.party)
+    if not brief.acceptable_cabins:
+        reasons.append("No Acceptable Cabins")
+    for cabin in dict.fromkeys(brief.acceptable_cabins):
+        if brief.acceptable_cabins.count(cabin) > 1:
+            reasons.append(f"{cabin.value} is listed twice in Acceptable Cabins")
+    if brief.cash_limit_usd is None:
+        reasons.append("No Cash Limit")
+    elif brief.cash_limit_usd < 0:
+        reasons.append(f"Cash Limit is negative ({_usd(brief.cash_limit_usd)})")
+    if brief.max_stops is not None and brief.max_stops < 0:
+        reasons.append(f"Max stops is negative ({brief.max_stops})")
+    for airline in brief.airlines:
+        if not (re.fullmatch(r"[A-Z0-9]{2}", airline) or airline in ALLIANCES):
+            reasons.append(
+                f'"{airline}" isn\'t an airline code or alliance '
+                "(ONEWORLD, SKYTEAM or STAR_ALLIANCE)"
+            )
+    for airport in brief.avoid_connections:
+        if not _is_airport(airport):
+            reasons.append(
+                f'"{airport}" isn\'t an airport code (connecting airports to avoid)'
+            )
+    return reasons
+
+
+def _is_airport(code: str) -> bool:
+    return bool(re.fullmatch(r"[A-Z]{3}", code))
+
+
+def _place_reasons(place: CashPlace, end: str) -> list[str]:
+    if place.city_code and place.airports:
+        return [f"The {end} is both a city and airports; pick one"]
+    if place.city_code:
+        if not re.fullmatch(r"/[mg]/[0-9a-z_]+", place.city_code):
+            return [f'"{place.city_code}" isn\'t a Google city code ({end})']
+        return []
+    if not place.airports:
+        return [f"No {end}"]
+    return [
+        f'"{airport}" isn\'t an airport code ({end})'
+        for airport in place.airports
+        if not _is_airport(airport)
+    ]
+
+
+def _party_reasons(party: Party) -> list[str]:
+    reasons = []
+    for label, count in (
+        ("Adults", party.adults),
+        ("Children", party.children),
+        ("Infants in a seat", party.infants_in_seat),
+        ("Infants on a lap", party.infants_on_lap),
+    ):
+        if count < 0:
+            reasons.append(f"{label} can't be negative ({count})")
+    if reasons:
+        return reasons
+    if party.adults == 0:
+        reasons.append("No adults (at least one must fly)")
+    if party.total > MOST_TRAVELERS:
+        reasons.append(
+            f"{party.total} Travelers is more than Google allows "
+            f"({MOST_TRAVELERS} at most)"
+        )
+    adults = f"{party.adults} adult{'s' if party.adults != 1 else ''}"
+    if party.adults and party.infants_on_lap > party.adults:
+        reasons.append(
+            f"{party.infants_on_lap} infants on a lap for {adults} "
+            "(at most one per adult)"
+        )
+    infants = party.infants_on_lap + party.infants_in_seat
+    if party.adults and infants > 2 * party.adults:
+        reasons.append(f"{infants} infants for {adults} (at most two per adult)")
     return reasons
 
 

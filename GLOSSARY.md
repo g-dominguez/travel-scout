@@ -10,8 +10,12 @@ Terms shared with `award-search-mcp` (Award Seat, Loyalty Program, Points Limit,
 The agreed, written description of what the agent is looking for, with the limits it must work within. The agent works only from an approved Brief.
 _Avoid_: Request, search, query, trip
 
+**Cash Brief**:
+A Brief for cash fares rather than award seats: one way, from an airport, a few airports or a whole city, to the same, for a set number of Travelers who all fly the same flights in one list of Acceptable Cabins. It has a Cash Limit but no Points Limit, Booking Groups, Reach or Positioning. A round trip is two Cash Briefs.
+_Avoid_: Cash search, fare watch, cash alert
+
 **Proposal**:
-One result: an award flight plus the Positioning needed to reach it, shown with its points cost and cash cost side by side. A Proposal that costs both more points and more cash than another is dropped.
+One result: an award flight plus the Positioning needed to reach it, shown with its points cost and cash cost side by side, or, for a Cash Brief, a cash fare. An award Proposal that costs both more points and more cash than another is dropped.
 _Avoid_: Option, itinerary, match, plan
 
 **Positioning**:
@@ -23,7 +27,7 @@ The most points you're willing to spend per seat, not for the whole booking, set
 _Avoid_: Budget, ceiling, max points total
 
 **Cash Limit**:
-The most cash you're willing to spend for all Travelers combined, covering award taxes and fees plus estimated Positioning. Unlike the Points Limit it can bend: going over it flags a Proposal rather than ruling it out.
+The most cash you're willing to spend for all Travelers combined, covering award taxes and fees plus estimated Positioning, or in a Cash Brief, the fare. Unlike the Points Limit it can bend: going over it flags a Proposal rather than ruling it out.
 _Avoid_: Budget, cash budget
 
 **Stretch**:
@@ -47,7 +51,7 @@ The Travelers who share one award booking and pay for it with their own points, 
 _Avoid_: Household, party, account
 
 **Acceptable Cabins**:
-The cabins a Booking Group will fly in, in order of preference, for example "premium economy, economy OK". A Booking Group is never offered a cabin it didn't list.
+The cabins a Booking Group (or everyone in a Cash Brief) will fly in, in order of preference, for example "premium economy, economy OK". A Booking Group is never offered a cabin it didn't list.
 _Avoid_: Mixed cabin (that means one flight with a lower-cabin leg), cabin preference
 
 **Planner**:

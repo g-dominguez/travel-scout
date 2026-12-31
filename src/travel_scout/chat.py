@@ -32,6 +32,12 @@ from travel_scout.brief import (
     PointsLimit,
     Reach,
 )
+from travel_scout.cash_chat import CashDraft
+from travel_scout.cash_chat import FIELDS_HELP as CASH_FIELDS_HELP
+from travel_scout.cash_chat import title as cash_title
+from travel_scout.chat_values import Ask, CardRow, airport as _airport, normal as _normal
+from travel_scout.chat_values import stated as _stated
+from travel_scout.chat_values import whole as _whole
 from travel_scout.codec import encode
 from travel_scout.proposal import ProposalView
 from travel_scout.proposal_days import DayView
@@ -86,16 +92,6 @@ class BriefDraft:
             cabin for g in self.booking_groups for cabin in (g.acceptable_cabins or ())
         }
         return [cabin for cabin in Cabin if cabin in accepted]
-
-
-@dataclass(frozen=True)
-class Ask:
-    """One required value code found missing. `about` names the Booking Group
-    or cabin it is for; `vague_words` quotes what the Planner said instead."""
-
-    field: str
-    about: str = ""
-    vague_words: str = ""
 
 
 def missing(draft: BriefDraft) -> list[Ask]:
@@ -155,6 +151,11 @@ def brief_from(draft: BriefDraft, owner_id: str) -> Brief:
 # --- Messages and the thread ----------------------------------------------
 
 
+class BriefKind(Enum):
+    AWARD = "award"  # seats paid with points, from seats.aero
+    CASH = "cash"  # cash fares, from Google Flights
+
+
 class MessageKind(Enum):
     PLANNER = "planner"  # what the Planner wrote
     QUESTION = "question"  # Travel Scout asks for missing values
@@ -207,12 +208,6 @@ class StretchQuestion:
 
 
 @dataclass(frozen=True)
-class CardRow:
-    label: str
-    value: str
-
-
-@dataclass(frozen=True)
 class BriefCard:
     """A Brief version's exact values, as the Planner approves them."""
 
@@ -235,12 +230,29 @@ class Message:
 @dataclass(frozen=True)
 class Thread:
     """One Brief's chat, as stored. `card_version` is the version of the
-    latest Brief card, or None before the first."""
+    latest Brief card, or None before the first. `kind` is None until the
+    model reads which kind of Brief the Planner wants; `draft` holds an
+    award Brief's values and `cash` a Cash Brief's."""
 
     owner_id: str
     messages: tuple[Message, ...]
     draft: BriefDraft = field(default_factory=BriefDraft)
     card_version: int | None = None
+    kind: BriefKind | None = None
+    cash: CashDraft = field(default_factory=CashDraft)
+
+    @property
+    def brief_kind(self) -> BriefKind | None:
+        """The kind of Brief. Threads stored before Cash Briefs have no kind
+        and are award Briefs once they hold any value."""
+        if self.kind is None and (self.card_version is not None or self.draft != BriefDraft()):
+            return BriefKind.AWARD
+        return self.kind
+
+    @property
+    def planner_words(self) -> str:
+        """Everything the Planner has written in the thread, one message a line."""
+        return "\n".join(m.text for m in self.messages if m.kind == MessageKind.PLANNER)
 
     def add(self, *messages: Message) -> "Thread":
         return replace(self, messages=self.messages + messages)
@@ -404,6 +416,94 @@ def extraction_prompt(
     )
 
 
+KIND_QUESTION = "Is this for award seats paid with points, or for cash fares?"
+
+
+def kind_and_values_prompt(text: str, today: date) -> str:
+    """Asks which kind of Brief the Planner wants and, for that kind, the
+    values they stated. `text` is everything the Planner has written."""
+    return "\n".join(
+        [
+            "You read a Planner's chat messages for a one-way flight Brief. "
+            "There are two kinds of Brief:",
+            '- "award": seats paid with points or miles (award seats, Points '
+            "Limits, card programs).",
+            '- "cash": fares paid in cash, searched on Google Flights (cash '
+            "fares, ticket prices).",
+            'First give "kind": "award" or "cash" only when the Planner\'s words '
+            'say which; otherwise "unclear". Never guess. Then, for that kind '
+            "only, report values the Planner stated. You never decide what is "
+            "missing and never ask anything.",
+            "",
+            "Rules:",
+            "- Only values the messages state exactly. Never guess, estimate or "
+            "fill in a typical value.",
+            '- Vague words ("a good deal", "cheap", "soon") are not values. List '
+            'them under "vague" with the field they were about, and give no '
+            "value for that field.",
+            "",
+            "Award Brief fields:",
+            FIELDS_HELP,
+            "",
+            "Cash Brief fields:",
+            CASH_FIELDS_HELP,
+            "",
+            f"Today: {today}",
+            f"Messages from the Planner so far:\n{text}",
+            "",
+            "Reply with JSON only, in this form:",
+            '{"kind": "award" | "cash" | "unclear", "values": [...], '
+            '"vague": [{"field": "...", "words": "..."}]}',
+        ]
+    )
+
+
+def cash_extraction_prompt(
+    draft: CashDraft, last_question: str | None, text: str, today: date
+) -> str:
+    return "\n".join(
+        [
+            "You read a Planner's chat message into values for a one-way Cash "
+            "Brief: cash fares searched on Google Flights. You never decide what "
+            "is missing and never ask anything; you only report values the "
+            "Planner stated.",
+            "",
+            "Rules:",
+            "- Only values the new message states exactly. Never guess, "
+            "estimate or fill in a typical value.",
+            '- Vague words ("cheap", "soon", "a good price") are not values. '
+            'List them under "vague" with the field they were about, and give '
+            "no value for that field.",
+            "- A value already in the current draft needs no entry unless the "
+            "message changes it.",
+            "",
+            CASH_FIELDS_HELP,
+            "",
+            f"Today: {today}",
+            f"Current draft: {json.dumps(encode(draft))}",
+            f"Travel Scout last asked: {last_question or '(nothing yet)'}",
+            f"New message from the Planner: {text}",
+            "",
+            "Reply with JSON only, in this form:",
+            '{"values": [...], "vague": [{"field": "...", "words": "..."}]}',
+        ]
+    )
+
+
+def read_kind(reply: str) -> BriefKind | None:
+    """The kind the model read, or None if it said unclear or nothing."""
+    start, end = reply.find("{"), reply.rfind("}")
+    try:
+        data = json.loads(reply[start : end + 1]) if start >= 0 else None
+    except json.JSONDecodeError:
+        return None
+    kind = data.get("kind") if isinstance(data, dict) else None
+    try:
+        return BriefKind(kind)
+    except ValueError:
+        return None
+
+
 QUESTIONS = {
     "booking_groups": "Who are the Travelers, and how do they split into "
     "Booking Groups (who books together with their own points)?",
@@ -429,24 +529,27 @@ def question_text(ask: Ask) -> str:
     return text
 
 
-def default_question(found: list[Ask]) -> str:
-    """The question message when the model doesn't phrase one."""
+def default_question(found: list[Ask], wording=question_text) -> str:
+    """The question message when the model doesn't phrase one. `wording` is
+    the kind of Brief's own wording for one ask."""
     if len(found) == 1:
-        return question_text(found[0])
+        return wording(found[0])
     return "A few things before I can write the Brief:\n" + "\n".join(
-        f"- {question_text(ask)}" for ask in found
+        f"- {wording(ask)}" for ask in found
     )
 
 
-def question_prompt(found: list[Ask], text: str) -> str:
+def question_prompt(
+    found: list[Ask], text: str, wording=question_text, search: str = "an award flight search"
+) -> str:
     return "\n".join(
         [
-            "You are Travel Scout, helping a Planner write a Brief for an award "
-            "flight search. Ask the Planner, in one short friendly chat "
+            f"You are Travel Scout, helping a Planner write a Brief for {search}. "
+            "Ask the Planner, in one short friendly chat "
             "message, exactly these questions and nothing else. Don't "
             "suggest values or answers.",
             "",
-            *[f"- {question_text(ask)}" for ask in found],
+            *[f"- {wording(ask)}" for ask in found],
             "",
             f"The Planner just wrote: {text}",
             "",
@@ -462,10 +565,6 @@ class UnreadableReply(ValueError):
     """The model's reply wasn't the JSON asked for."""
 
 
-_NUMBER_WORDS = re.compile(
-    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|"
-    r"fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b"
-)
 _NUMERIC = {
     "points_limit",
     "points_stretch_up_to",
@@ -494,20 +593,10 @@ def read_extraction(reply: str) -> tuple[list[dict], list[dict]]:
     return values, vague
 
 
-def _normal(text: str) -> str:
-    text = text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
-    return " ".join(text.lower().split())
-
-
 def stated(entry: dict, message: str) -> bool:
     """Whether the Planner's message holds the entry's quote, and, for a number
     or date, whether the quote has one in it. Guards against guesses."""
-    quote = _normal(str(entry.get("quote") or ""))
-    if not quote or quote not in _normal(message):
-        return False
-    if entry.get("field") in _NUMERIC:
-        return bool(re.search(r"\d", quote) or _NUMBER_WORDS.search(quote))
-    return True
+    return _stated(entry, message, numeric=_NUMERIC)
 
 
 class StretchRefused(ValueError):
@@ -625,20 +714,6 @@ def reach_notes(old: BriefDraft, new: BriefDraft) -> list[str]:
     return notes
 
 
-def _airport(value) -> str:
-    code = str(value).strip().upper()
-    if not re.fullmatch(r"[A-Z]{3}", code):
-        raise ValueError(code)
-    return code
-
-
-def _whole(value) -> int:
-    number = int(value)
-    if number != float(value):
-        raise ValueError(value)
-    return number
-
-
 def _apply(draft: BriefDraft, entry: dict) -> BriefDraft:
     name = entry["field"]
     value = entry.get("value")
@@ -747,6 +822,8 @@ class ThreadView:
 
 
 def title_of(thread: Thread) -> str:
+    if thread.brief_kind == BriefKind.CASH and (title := cash_title(thread.cash)):
+        return title
     draft = thread.draft
     if draft.origin and draft.destination:
         title = f"{draft.origin} to {draft.destination}"

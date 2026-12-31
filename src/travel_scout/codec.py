@@ -3,8 +3,9 @@ storage adapters. Decoding is driven by the dataclasses' type hints, so a new
 field needs no change here as long as its type is one handled below.
 
 Handled: str, int, bool, Decimal, date, datetime, Enums, X | None, tuple[X, ...],
-fixed tuples, frozenset[X], Mapping[K, V], nested dataclasses, BriefHistory and
-AwardSearch (kept in the form stored before it covered several airports).
+fixed tuples, frozenset[X], Mapping[K, V], nested dataclasses, BriefHistory
+(each Cash Brief version tagged so it reads back as one) and AwardSearch (kept
+in the form stored before it covered several airports).
 """
 
 import dataclasses
@@ -15,7 +16,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 
-from travel_scout.brief import Brief, BriefHistory, Cabin, EndReason
+from travel_scout.brief import Brief, BriefHistory, Cabin, CashBrief, EndReason
+
+CASH_KIND = {"kind": "cash"}
+"""Marks a Cash Brief version. Award versions have no mark, as before."""
 from travel_scout.ports import AwardSearch
 
 
@@ -46,7 +50,10 @@ def encode(value):
         }
     if isinstance(value, BriefHistory):
         return {
-            "versions": [encode(v) for v in value.versions],
+            "versions": [
+                {**encode(v), **CASH_KIND} if isinstance(v, CashBrief) else encode(v)
+                for v in value.versions
+            ],
             "approved_version": value.approved_version,
             "ended_because": encode(value.ended_because),
         }
@@ -69,7 +76,10 @@ def decode(kind, data):
     """The value of type `kind` that `encode` turned into `data`."""
     if kind is BriefHistory:
         return BriefHistory.restore(
-            versions=tuple(decode(Brief, v) for v in data["versions"]),
+            versions=tuple(
+                decode(CashBrief if v.get("kind") == "cash" else Brief, v)
+                for v in data["versions"]
+            ),
             approved_version=data["approved_version"],
             ended_because=decode(EndReason | None, data["ended_because"]),
         )

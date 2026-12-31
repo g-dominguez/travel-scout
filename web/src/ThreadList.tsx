@@ -22,8 +22,9 @@ export function ThreadList({ open }: { open: (id: string) => void }) {
     <main className="page">
       <h1>New Brief</h1>
       <p className="hint">
-        Describe the trip in your own words: who's going, from where to where, by when, cabins,
-        cards and limits. Travel Scout asks about anything missing.
+        Describe the trip in your own words: award seats with points, or cash fares; who's going,
+        from where to where, by when, cabins, cards and limits. Travel Scout asks about anything
+        missing.
       </p>
       <Composer placeholder="Six of us, Nice to LA by July 19..." label="Start" send={start} />
       <h2>Briefs</h2>

@@ -253,6 +253,7 @@ class TravelScoutStack(Stack):
             code=code,
             environment=environment,
             seats_aero_key=seats_aero_key,
+            firecrawl_key=firecrawl_key,
         )
         self.send_alerts = self._add_email(settings, job)
         self._let_switch_busy_rules()
@@ -270,7 +271,8 @@ class TravelScoutStack(Stack):
             table=self.table,
             # The chat stops reading messages with the model at the cap.
             metered=[self.pick_searches, self.build_proposals, self.chat],
-            firecrawl_users=[self.build_proposals],
+            # The chat spends credits looking up cities for Cash Briefs.
+            firecrawl_users=[self.build_proposals, self.chat],
         )
 
         CfnOutput(self, "TableName", value=self.table.table_name)

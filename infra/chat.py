@@ -142,11 +142,12 @@ class WebApp(Construct):
 
 
 def add_chat(
-    stack, *, settings, web: WebApp, code, environment: dict, seats_aero_key
+    stack, *, settings, web: WebApp, code, environment: dict, seats_aero_key, firecrawl_key
 ) -> lambda_.Function:
     """The login, the chat API and the page's files, added to the stack.
     `seats_aero_key` is the seats.aero secret: opening a Proposal rechecks
-    its seats. Returns the chat Lambda, which the spend cap meters: it stops
+    its seats. `firecrawl_key` is the Firecrawl secret: a city named in a
+    Cash Brief is looked up on Google Flights. Returns the chat Lambda, which the spend cap meters: it stops
     calling the model at the cap."""
     web_dist = Path(settings.web_dist) if settings.web_dist else WEB_DIST
     if not (web_dist / "index.html").exists():
@@ -227,6 +228,7 @@ def add_chat(
     stack._grant_table(function)
     stack._grant_model(function, settings.model_id)
     seats_aero_key.grant_read(function)
+    firecrawl_key.grant_read(function)
 
     api_logs = logs.LogGroup(
         stack,
