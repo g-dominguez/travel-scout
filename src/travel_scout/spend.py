@@ -6,12 +6,15 @@ so every credit the Firecrawl adapter spends is kept per calendar month (UTC,
 like AWS billing) and converted at a configured dollars-per-credit price.
 """
 
+import logging
 from collections.abc import Callable
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Protocol
 
 from travel_scout.ports import Clock
+
+logger = logging.getLogger(__name__)
 
 FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER = Decimal("0.01")
 """PLACEHOLDER until Stage 0 finds Firecrawl's real price per credit (PLAN.md).
@@ -80,6 +83,34 @@ class FirecrawlCreditCounter:
     def this_run(self) -> dict[str, int]:
         """Credits spent since `start_run`, by use."""
         return dict(self._this_run)
+
+
+class ModelTokenCounter:
+    """Tallies the model's tokens for the current run's job summary, and logs
+    one line per call so the Chat's calls can be added up from its logs.
+    Give the model `used` as its `on_usage`.
+
+    Tokens only, no dollars: that would mean keeping Bedrock's prices here.
+    Bedrock's cost already reaches the spend cap through AWS's own spend."""
+
+    def __init__(self) -> None:
+        self.start_run()
+
+    def used(self, input_tokens: int, output_tokens: int) -> None:
+        self._input += input_tokens
+        self._output += output_tokens
+        self._calls += 1
+        logger.info(
+            "Model call: %d input tokens, %d output tokens", input_tokens, output_tokens
+        )
+
+    def start_run(self) -> None:
+        """Starts the tally again: a warm Lambda keeps the counter between runs."""
+        self._input = self._output = self._calls = 0
+
+    def this_run(self) -> dict[str, int]:
+        """Tokens used and model calls made since `start_run`."""
+        return {"input": self._input, "output": self._output, "calls": self._calls}
 
 
 class MonthlySpend:

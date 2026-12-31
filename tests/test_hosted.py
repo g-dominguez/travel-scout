@@ -131,12 +131,14 @@ def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeyp
     )
     monkeypatch.setattr(handlers, "_engine", None)
     monkeypatch.setattr(handlers, "_credits", None)
+    monkeypatch.setattr(handlers, "_tokens", None)
 
     assert handlers.pick_searches({}, None) == {
         "job": "pick_searches",
         "briefs": {},
         "warnings": [],
         "credits": {"positioning": 0, "cash": 0},
+        "model_tokens": {"input": 0, "output": 0, "calls": 0},
     }
     assert handlers.run_searches({}, None)["briefs"] == {}
     assert handlers.build_proposals({}, None)["warnings"] == [NO_TRANSFER_PARTNERS]
@@ -151,6 +153,7 @@ def hosted_env(monkeypatch, **extra) -> None:
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(handlers, "_engine", None)
     monkeypatch.setattr(handlers, "_credits", None)
+    monkeypatch.setattr(handlers, "_tokens", None)
 
 
 def ses_sent_messages() -> list:
@@ -169,6 +172,7 @@ def test_the_alerts_job_sends_nothing_with_no_running_brief(aws, monkeypatch):
         "briefs": {},
         "warnings": [],
         "credits": {"positioning": 0, "cash": 0},
+        "model_tokens": {"input": 0, "output": 0, "calls": 0},
     }
     assert ses_sent_messages() == []
 
@@ -226,3 +230,21 @@ def test_each_jobs_summary_gives_the_firecrawl_credits_it_spent_by_use(aws, monk
     result = handlers.run_searches({}, None)
 
     assert result["credits"] == {"positioning": 0, "cash": 0}
+
+
+def test_each_jobs_summary_gives_the_model_tokens_its_run_used(aws, monkeypatch):
+    hosted_env(monkeypatch)
+    handlers.run_searches({}, None)
+    # What the last run used stays in the warm Lambda's counter.
+    handlers._tokens.used(5_000, 900)
+
+    def build_with_two_model_calls():
+        # Stands in for the model's replies: the hosted one would call Bedrock.
+        handlers._tokens.used(1_000, 200)
+        handlers._tokens.used(2_000, 300)
+
+    monkeypatch.setattr(handlers._engine, "build_proposals", build_with_two_model_calls)
+
+    result = handlers.build_proposals({}, None)
+
+    assert result["model_tokens"] == {"input": 3_000, "output": 500, "calls": 2}
