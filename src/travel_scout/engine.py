@@ -1382,6 +1382,9 @@ class Engine:
             calls_a_day=share.calls_a_day,
             calls_used_today=share.used_today,
             ended_because=ended.value if ended else None,
+            last_build_short=(
+                brief is not None and self._storage.builds_short(thread_id) > 0
+            ),
             proposals=tuple(view_of(p) for p in proposals),
             days=(
                 group_by_day(proposals, self._storage.alert_history(thread_id), now, brief)

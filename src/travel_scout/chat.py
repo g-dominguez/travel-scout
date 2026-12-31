@@ -817,6 +817,8 @@ class ThreadView:
     calls_a_day: int  # the Brief's share of the daily call budget
     calls_used_today: int
     ended_because: str | None = None
+    # An award Brief's last build couldn't check everything, so its list may change.
+    last_build_short: bool = False
     proposals: tuple[ProposalView, ...] = ()  # the Brief's current list, best first
     days: tuple[DayView, ...] = ()  # the same Proposals by day, then hub
     picks: PicksView = NO_PICKS_VIEW  # Fewest points and Least cash, shown above the list

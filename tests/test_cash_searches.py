@@ -304,3 +304,16 @@ def test_a_brief_approved_mid_day_doesnt_set_off_a_burst_of_searches():
     gaps = [b - a for a, b in zip(world.searched_at, world.searched_at[1:])]
     assert min(gaps) >= timedelta(minutes=10)
     assert len(world.searched_at) == 12
+
+
+def test_a_cash_brief_never_says_its_last_build_was_short():
+    world = World()
+    brief_id = world.storage.add_thread(
+        Thread(owner_id="planner-1", messages=(), card_version=1)
+    )
+    world.storage.save_brief(brief_id, BriefHistory(cash_brief()))
+    world.engine.approve(brief_id, 1)
+    world.storage.save_builds_short(brief_id, 1)
+    assert world.engine.thread(brief_id).approved_version == 1
+
+    assert not world.engine.thread(brief_id).last_build_short

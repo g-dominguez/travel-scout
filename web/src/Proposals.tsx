@@ -28,6 +28,7 @@ export function Proposals(props: {
   threadId: string;
   days: DayView[];
   picks: PicksView;
+  lastBuildShort: boolean;
   onCallsUsed: (used: number) => void;
 }) {
   const { days } = props;
@@ -46,8 +47,20 @@ export function Proposals(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The last build skipped or failed a lookup, so the list may change.
+  const shortNote = props.lastBuildShort && (
+    <p className="warning">
+      The last build couldn't check every price, so this list may change on the next one.
+    </p>
+  );
+
   if (days.length === 0) {
-    return <p className="hint">No Proposals yet. They show here once a search finds seats.</p>;
+    return (
+      <>
+        {shortNote}
+        <p className="hint">No Proposals yet. They show here once a search finds seats.</p>
+      </>
+    );
   }
 
   const selected = days.find((d) => d.day === day) ?? days[0];
@@ -59,6 +72,7 @@ export function Proposals(props: {
 
   return (
     <section className="proposals" aria-label="Proposals">
+      {shortNote}
       <Picks threadId={props.threadId} picks={props.picks} onCallsUsed={props.onCallsUsed} />
       <div className="day-chips" role="tablist" aria-label="Day the flight leaves">
         {days.map((d) => {

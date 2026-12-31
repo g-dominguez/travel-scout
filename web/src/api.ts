@@ -170,6 +170,7 @@ export type Thread = {
   calls_a_day: number;
   calls_used_today: number;
   ended_because: string | null;
+  last_build_short: boolean; // the last build couldn't check every price
   proposals: Proposal[];
   days: DayView[];
   picks: PicksView;
