@@ -12,6 +12,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from travel_scout.alert_history import CashEmailed
 from travel_scout.alerts import AlertedFlight, AlertHistory
 from travel_scout.brief import (
     BookingGroup,
@@ -438,6 +439,7 @@ def test_alert_history_is_empty_until_saved_then_comes_back(client):
         started=noon,
         last_summary=noon + timedelta(days=7),
         alerts_since_summary=3,
+        cash=CashEmailed(on=date(2027, 2, 8), cheapest=Decimal("2850.50"), under_limit=True),
     )
 
     storage(client).save_alert_history("b1", history)

@@ -11,6 +11,7 @@ from decimal import Decimal
 from enum import Enum
 
 from travel_scout.alerts import decide_alerts
+from travel_scout.cash_alerts import decide_cash_alerts
 from travel_scout.proposal_days import group_by_day
 from travel_scout.picks_view import NO_PICKS_VIEW, picks_view
 from travel_scout import cash_chat
@@ -1002,8 +1003,8 @@ class Engine:
 
     def send_alerts(self) -> dict[str, int]:
         """Email the Planner about each running Brief's Proposals that are new
-        or worth a repeat, and send its weekly summary when one is due.
-        Ended Briefs get neither. Returns how many emails each running Brief got."""
+        or worth a repeat (for a Cash Brief, see `decide_cash_alerts`), and
+        send its weekly summary when one is due. Ended Briefs get neither. Returns how many emails each running Brief got."""
         sent = {}
         for brief_id, brief in self._running_award_briefs():
             decision = decide_alerts(
@@ -1032,17 +1033,37 @@ class Engine:
                 )
                 self._storage.save_alert_history(brief_id, history)
                 sent[brief_id] += 1
+        for brief_id, brief in self._running_cash_briefs():
+            decision = decide_cash_alerts(
+                brief,
+                self._cash_proposals(brief_id, brief),
+                self._storage.alert_history(brief_id),
+                now=self._clock.now(),
+                to=self._planner_email,
+                thread_link=self.thread_link(brief_id),
+            )
+            for email in decision.emails:
+                self._mailer.send(email)
+            if decision.changes:
+                self._say_in_thread(brief_id, f"Alert sent: {_and(decision.changes)}.")
+            # Saved only once sent, so a failed send is decided again next time.
+            self._storage.save_alert_history(brief_id, decision.history)
+            sent[brief_id] = len(decision.emails)
         return sent
 
     def _say_what_changed(self, brief_id: str, changes: tuple[str, ...]) -> None:
         """The alert email's news, in the thread too, so the Planner can open
         the Proposals tab from the chat. Briefs without a thread (added by the
         admin tool) get only the email."""
+        self._say_in_thread(brief_id, _what_changed(changes))
+
+    def _say_in_thread(self, brief_id: str, text: str) -> None:
+        """News of the Brief's Proposals in its thread. Briefs without a
+        thread (added by the admin tool) get none."""
         try:
             thread = self._storage.thread(brief_id)
         except KeyError:
             return
-        text = _what_changed(changes)
         self._storage.save_thread(
             brief_id, thread.add(self._message(MessageKind.PROPOSALS, text))
         )
@@ -1588,9 +1609,15 @@ def _what_changed(changes: tuple[str, ...]) -> str:
         n = changes.count(change)
         one, more = _CHANGE_WORDS.get(change, (change, change))
         parts.append(f"{n} {one if n == 1 else more}")
+    return _and(parts) + "."
+
+
+def _and(parts) -> str:
+    """E.g. "a, b and c"."""
+    parts = list(parts)
     if len(parts) > 1:
         parts[-2:] = [f"{parts[-2]} and {parts[-1]}"]
-    return ", ".join(parts) + "."
+    return ", ".join(parts)
 
 
 class _LegShortfall(Enum):
