@@ -532,6 +532,14 @@ def test_build_inputs_are_none_until_saved_then_compare_equal(client):
     assert storage(client).build_inputs("b1") != (europe_brief(), [], partners)
 
 
+def test_builds_short_in_a_row_are_0_until_saved_then_come_back(client):
+    assert storage(client).builds_short("b1") == 0
+
+    storage(client).save_builds_short("b1", 2)
+
+    assert storage(client).builds_short("b1") == 2
+
+
 def test_saved_positioning_prices_come_back_with_when_they_were_saved(client):
     noon = datetime(2027, 2, 1, 12, tzinfo=UTC)
     fares_key = ("flight_fares", "JFK", "LAX", "2027-07-18", 6)
