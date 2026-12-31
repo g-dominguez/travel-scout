@@ -1,7 +1,7 @@
 """The AWS spend meter adapters, with moto's in-process stand-ins for AWS
 Budgets and DynamoDB. Nothing leaves the machine; amounts are made up."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import boto3
@@ -83,18 +83,30 @@ def test_a_missing_budget_is_an_unreadable_spend_naming_the_budget(aws):
         spend()
 
 
-def test_firecrawl_credits_add_up_per_month_on_the_table(aws):
+def test_firecrawl_credits_are_kept_per_day_and_use_with_the_monthly_total(aws):
     dynamodb = boto3.client("dynamodb")
     create_table(dynamodb, "travel-scout-test")
     credits = DynamoDbFirecrawlCredits(table_name="travel-scout-test", client=dynamodb)
 
-    credits.add("2027-02", 5)
-    credits.add("2027-02", 2)
-    credits.add("2027-03", 5)
+    credits.add(date(2027, 2, 14), "positioning", 5)
+    credits.add(date(2027, 2, 14), "cash", 5)
+    credits.add(date(2027, 2, 14), "cash", 5)
+    credits.add(date(2027, 2, 15), "cash", 3)
+    credits.add(date(2027, 3, 1), "cash", 5)
 
-    assert credits.used("2027-02") == 7
+    assert credits.used_on(date(2027, 2, 14), "cash") == 10
+    assert credits.used_on(date(2027, 2, 14), "positioning") == 5
+    assert credits.used_on(date(2027, 2, 15), "cash") == 3
+    assert credits.used_on(date(2027, 2, 16), "cash") == 0
+    assert credits.used("2027-02") == 18
     assert credits.used("2027-03") == 5
-    assert credits.used("2027-04") == 0
+    # One item per month, so the spend meter's item holds the day counts too
+    # and a single update changes them together.
+    items = dynamodb.scan(TableName="travel-scout-test")["Items"]
+    assert sorted(i["sk"]["S"] for i in items) == [
+        "FIRECRAWL_CREDITS#2027-02",
+        "FIRECRAWL_CREDITS#2027-03",
+    ]
 
 
 def test_the_meter_adds_this_months_credits_to_the_aws_spend(aws):
@@ -103,7 +115,7 @@ def test_the_meter_adds_this_months_credits_to_the_aws_spend(aws):
     create_table(dynamodb, "travel-scout-test")
     credits = DynamoDbFirecrawlCredits(table_name="travel-scout-test", client=dynamodb)
     clock = FakeClock(datetime(2027, 2, 14, tzinfo=timezone.utc))
-    FirecrawlCreditCounter(credits, clock)(500)
+    FirecrawlCreditCounter(credits, clock).for_use("positioning")(500)
 
     meter = MonthlySpend(
         aws_spend=BudgetSpend(budget_name=BUDGET, account_id=ACCOUNT, client=client),

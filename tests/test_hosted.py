@@ -130,11 +130,13 @@ def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeyp
         },
     )
     monkeypatch.setattr(handlers, "_engine", None)
+    monkeypatch.setattr(handlers, "_credits", None)
 
     assert handlers.pick_searches({}, None) == {
         "job": "pick_searches",
         "briefs": {},
         "warnings": [],
+        "credits": {"positioning": 0, "cash": 0},
     }
     assert handlers.run_searches({}, None)["briefs"] == {}
     assert handlers.build_proposals({}, None)["warnings"] == [NO_TRANSFER_PARTNERS]
@@ -148,6 +150,7 @@ def hosted_env(monkeypatch, **extra) -> None:
     for name, value in extra.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(handlers, "_engine", None)
+    monkeypatch.setattr(handlers, "_credits", None)
 
 
 def ses_sent_messages() -> list:
@@ -161,7 +164,12 @@ def ses_sent_messages() -> list:
 def test_the_alerts_job_sends_nothing_with_no_running_brief(aws, monkeypatch):
     hosted_env(monkeypatch, TRAVEL_SCOUT_PLANNER_EMAIL="planner@example.com")
 
-    assert handlers.send_alerts({}, None) == {"job": "send_alerts", "briefs": {}, "warnings": []}
+    assert handlers.send_alerts({}, None) == {
+        "job": "send_alerts",
+        "briefs": {},
+        "warnings": [],
+        "credits": {"positioning": 0, "cash": 0},
+    }
     assert ses_sent_messages() == []
 
 
@@ -205,3 +213,16 @@ def test_without_a_readable_budget_the_jobs_that_cost_money_pause_and_say_why(
 
     assert "travel-scout-no-such-budget" in warning
     assert "paused" in warning
+
+
+def test_each_jobs_summary_gives_the_firecrawl_credits_it_spent_by_use(aws, monkeypatch):
+    hosted_env(monkeypatch)
+    handlers.run_searches({}, None)
+    # What the last run spent stays in the warm Lambda's counter.
+    handlers._credits.for_use("cash")(5)
+    handlers._credits.for_use("positioning")(3)
+    assert handlers._credits.this_run() == {"positioning": 3, "cash": 5}
+
+    result = handlers.run_searches({}, None)
+
+    assert result["credits"] == {"positioning": 0, "cash": 0}

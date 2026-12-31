@@ -43,6 +43,7 @@ from travel_scout.firecrawl import FirecrawlPositioningPrices
 from travel_scout.seats_aero import SeatsAeroAwardSource
 from travel_scout.spend import (
     FIRECRAWL_USD_PER_CREDIT_PLACEHOLDER,
+    POSITIONING,
     FirecrawlCreditCounter,
     MonthlySpend,
 )
@@ -118,18 +119,25 @@ class SystemClock:
 
 def hosted_engine(environ=os.environ) -> Engine:
     """The Engine with its hosted adapters. Nothing is called until it runs."""
+    return hosted_jobs(environ)[0]
+
+
+def hosted_jobs(environ=os.environ) -> tuple[Engine, FirecrawlCreditCounter]:
+    """The hosted Engine and the counter of the Firecrawl credits it spends,
+    which the scheduled jobs report in their summaries."""
     model = BedrockModel(model_id=environ.get(MODEL_ID_VARIABLE))
     clock = SystemClock()
     table = environ[TABLE_VARIABLE]
     credits = DynamoDbFirecrawlCredits(table_name=table)
-    return Engine(
+    counter = FirecrawlCreditCounter(credits, clock)
+    engine = Engine(
         award_source=SeatsAeroAwardSource(
             api_key=SecretValue(environ[SEATS_AERO_SECRET_VARIABLE])
         ),
         positioning_prices=FirecrawlPositioningPrices(
             api_key=SecretValue(environ[FIRECRAWL_SECRET_VARIABLE]),
             model=model,
-            on_credits=FirecrawlCreditCounter(credits, clock),
+            on_credits=counter.for_use(POSITIONING),
         ),
         model=model,
         # With no sender configured, a send raises, so no alert history is
@@ -153,6 +161,7 @@ def hosted_engine(environ=os.environ) -> Engine:
         spend_cap_usd=_decimal(environ, SPEND_CAP_VARIABLE, MONTHLY_SPEND_CAP_USD),
         schedules=EventBridgeSchedules(rule_names(environ.get(BUSY_RULES_VARIABLE))),
     )
+    return engine, counter
 
 
 def _decimal(environ, name: str, default: Decimal) -> Decimal:

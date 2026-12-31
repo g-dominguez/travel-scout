@@ -1,7 +1,7 @@
 """In-memory fakes for every port, for tests and local runs. No network."""
 
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from travel_scout.alerts import AlertHistory
@@ -11,6 +11,8 @@ from travel_scout.ports import (
     AwardSearch,
     AwardSeat,
     AwardSourceError,
+    CashFareError,
+    CashFareResult,
     Email,
     Fare,
     FoundSeats,
@@ -98,6 +100,52 @@ class FakePositioningPrices:
         return self._trains.get((origin, destination))
 
 
+class FakeCashFares:
+    """Cash fare results from a dictionary keyed by (origin, destination, on,
+    cabin). Missing means a search that found nothing. Records each search in
+    `searches` as (origin, destination, on, cabin, party, filters). Set
+    `failing` to a CashFareError kind to fail every search that way;
+    `credits_per_search` is what each search, failed or not, reports."""
+
+    def __init__(
+        self,
+        results: dict[tuple, CashFareResult] | None = None,
+        *,
+        credits_per_search: int = 5,
+        on_credits=lambda credits: None,
+    ) -> None:
+        self._results = results or {}
+        self._credits = credits_per_search
+        self._on_credits = on_credits
+        self.searches: list[tuple] = []
+        self.failing: str | None = None
+
+    def search(
+        self, origin, destination, on, cabin, party, *,
+        max_stops=None, airlines=(), avoid_connections=(),
+    ) -> CashFareResult:
+        filters = {
+            "max_stops": max_stops,
+            "airlines": tuple(airlines),
+            "avoid_connections": tuple(avoid_connections),
+        }
+        self.searches.append((origin, destination, on, cabin, party, filters))
+        if self._credits:
+            self._on_credits(self._credits)
+        if self.failing is not None:
+            raise CashFareError(self.failing, "made-up failure")
+        found = self._results.get((origin, destination, on, cabin))
+        if found is not None:
+            return found
+        return CashFareResult(
+            flights=(),
+            price_level=None,
+            lowest_price=None,
+            search_url="https://www.google.com/travel/flights?tfs=made-up",
+            credits=self._credits,
+        )
+
+
 class FakeModel:
     """Replies with scripted answers in order. Records each prompt.
 
@@ -183,16 +231,22 @@ class FakeSchedules:
 
 
 class InMemoryFirecrawlCredits:
-    """Firecrawl credits kept per month in a dictionary."""
+    """Firecrawl credits kept per month and per day and use in dictionaries."""
 
     def __init__(self) -> None:
         self._by_month: dict[str, int] = {}
+        self._by_day: dict[tuple[date, str], int] = {}
 
-    def add(self, month: str, credits: int) -> None:
+    def add(self, day: date, use: str, credits: int) -> None:
+        month = day.strftime("%Y-%m")
         self._by_month[month] = self._by_month.get(month, 0) + credits
+        self._by_day[day, use] = self._by_day.get((day, use), 0) + credits
 
     def used(self, month: str) -> int:
         return self._by_month.get(month, 0)
+
+    def used_on(self, day: date, use: str) -> int:
+        return self._by_day.get((day, use), 0)
 
 
 class InMemoryStorage:

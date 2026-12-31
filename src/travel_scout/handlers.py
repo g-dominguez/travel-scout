@@ -8,24 +8,30 @@ and returns a short summary for the logs. No secret is ever in a summary.
   spend cap)
 - `send_alerts`: emails instant alerts and weekly summaries; invoked with
   `{"test_email": true}` it sends one test email to the Planner instead
+
+Each summary also gives the Firecrawl credits the run spent, by use.
 """
 
 import logging
 
 from travel_scout.engine import Engine
-from travel_scout.hosted import hosted_engine
+from travel_scout.hosted import hosted_jobs
+from travel_scout.spend import FirecrawlCreditCounter
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 _engine: Engine | None = None
+_credits: FirecrawlCreditCounter | None = None
 
 
 def engine() -> Engine:
-    """One Engine per warm Lambda, so secrets read once are reused."""
-    global _engine
-    if _engine is None:
-        _engine = hosted_engine()
+    """One Engine per warm Lambda, so secrets read once are reused. Each call
+    starts a run, so the credits tally starts from zero."""
+    global _engine, _credits
+    if _engine is None or _credits is None:
+        _engine, _credits = hosted_jobs()
+    _credits.start_run()
     return _engine
 
 
@@ -84,6 +90,11 @@ def send_alerts(event, context) -> dict:
 
 
 def _done(job: str, summary: dict, warnings: list[str] = ()) -> dict:
-    result = {"job": job, "briefs": summary, "warnings": list(warnings)}
+    result = {
+        "job": job,
+        "briefs": summary,
+        "warnings": list(warnings),
+        "credits": _credits.this_run() if _credits else {},
+    }
     logger.info("%s finished: %s", job, result)
     return result

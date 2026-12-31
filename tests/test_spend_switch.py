@@ -218,7 +218,7 @@ def test_firecrawl_credits_kept_this_month_count_toward_the_cap():
     aws_usd[0] = Decimal("20.00")
     count = FirecrawlCreditCounter(credits, FakeClock(NOON))
     for _ in range(200):
-        count(5)  # 1,000 credits: $5
+        count.for_use("positioning")(5)  # 1,000 credits: $5
     setup.engine.build_proposals()
 
     assert meter.spent_this_month_usd() == Decimal("25.000")
@@ -243,7 +243,7 @@ def test_without_the_credits_the_same_aws_spend_is_under_the_cap():
 def test_credits_from_last_month_do_not_count():
     credits = InMemoryFirecrawlCredits()
     january = FakeClock(datetime(2027, 1, 31, 23, 59, tzinfo=timezone.utc))
-    FirecrawlCreditCounter(credits, january)(4_000)
+    FirecrawlCreditCounter(credits, january).for_use("positioning")(4_000)
     meter = MonthlySpend(
         aws_spend=lambda: Decimal(0),
         credits=credits,
@@ -252,3 +252,30 @@ def test_credits_from_last_month_do_not_count():
     )
 
     assert meter.spent_this_month_usd() == Decimal(0)
+
+
+# --- Credits per use, for each job's summary ----------------------------------
+
+
+def test_the_counter_keeps_credits_by_use_and_tallies_this_run():
+    credits = InMemoryFirecrawlCredits()
+    count = FirecrawlCreditCounter(credits, FakeClock(NOON))
+
+    count.start_run()
+    count.for_use("positioning")(5)
+    count.for_use("cash")(5)
+    count.for_use("cash")(3)
+
+    assert count.this_run() == {"positioning": 5, "cash": 8}
+    assert credits.used_on(NOON.date(), "cash") == 8
+    assert credits.used(NOON.strftime("%Y-%m")) == 13
+
+
+def test_a_new_run_starts_its_tally_from_zero():
+    # A warm Lambda keeps the counter between runs.
+    count = FirecrawlCreditCounter(InMemoryFirecrawlCredits(), FakeClock(NOON))
+    count.for_use("cash")(5)
+
+    count.start_run()
+
+    assert count.this_run() == {"positioning": 0, "cash": 0}
