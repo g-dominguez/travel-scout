@@ -50,6 +50,7 @@ from travel_scout.spend import (
     CASH,
     POSITIONING,
     FirecrawlCreditCounter,
+    ModelTokenCounter,
     MonthlySpend,
 )
 from travel_scout.ses import SesMailer
@@ -127,10 +128,14 @@ def hosted_engine(environ=os.environ) -> Engine:
     return hosted_jobs(environ)[0]
 
 
-def hosted_jobs(environ=os.environ) -> tuple[Engine, FirecrawlCreditCounter]:
-    """The hosted Engine and the counter of the Firecrawl credits it spends,
-    which the scheduled jobs report in their summaries."""
-    model = BedrockModel(model_id=environ.get(MODEL_ID_VARIABLE))
+def hosted_jobs(
+    environ=os.environ,
+) -> tuple[Engine, FirecrawlCreditCounter, ModelTokenCounter]:
+    """The hosted Engine and the counters of the Firecrawl credits it spends
+    and the model tokens it uses, which the scheduled jobs report in their
+    summaries."""
+    tokens = ModelTokenCounter()
+    model = BedrockModel(model_id=environ.get(MODEL_ID_VARIABLE), on_usage=tokens.used)
     clock = SystemClock()
     table = environ[TABLE_VARIABLE]
     credits = DynamoDbFirecrawlCredits(table_name=table)
@@ -176,7 +181,7 @@ def hosted_jobs(environ=os.environ) -> tuple[Engine, FirecrawlCreditCounter]:
         ),
         firecrawl_credits=credits,
     )
-    return engine, counter
+    return engine, counter, tokens
 
 
 def _decimal(environ, name: str, default: Decimal) -> Decimal:

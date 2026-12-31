@@ -10,29 +10,33 @@ and returns a short summary for the logs. No secret is ever in a summary.
 - `send_alerts`: emails instant alerts and weekly summaries; invoked with
   `{"test_email": true}` it sends one test email to the Planner instead
 
-Each summary also gives the Firecrawl credits the run spent, by use.
+Each summary also gives the Firecrawl credits the run spent, by use, and the
+model tokens it used (`model_tokens`), so Bedrock's cost can be split by job.
 """
 
 import logging
 
 from travel_scout.engine import Engine
 from travel_scout.hosted import hosted_jobs
-from travel_scout.spend import FirecrawlCreditCounter
+from travel_scout.spend import FirecrawlCreditCounter, ModelTokenCounter
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 _engine: Engine | None = None
 _credits: FirecrawlCreditCounter | None = None
+_tokens: ModelTokenCounter | None = None
 
 
 def engine() -> Engine:
     """One Engine per warm Lambda, so secrets read once are reused. Each call
-    starts a run, so the credits tally starts from zero."""
-    global _engine, _credits
+    starts a run, so the credits and tokens tallies start from zero."""
+    global _engine, _credits, _tokens
     if _engine is None or _credits is None:
-        _engine, _credits = hosted_jobs()
+        _engine, _credits, _tokens = hosted_jobs()
     _credits.start_run()
+    if _tokens is not None:
+        _tokens.start_run()
     return _engine
 
 
@@ -105,6 +109,7 @@ def _done(job: str, summary: dict, warnings: list[str] = ()) -> dict:
         "briefs": summary,
         "warnings": list(warnings),
         "credits": _credits.this_run() if _credits else {},
+        "model_tokens": _tokens.this_run() if _tokens else {},
     }
     logger.info("%s finished: %s", job, result)
     return result

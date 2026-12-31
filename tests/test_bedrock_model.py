@@ -105,3 +105,35 @@ def test_a_reply_cut_off_at_the_token_cap_is_a_failure_not_a_reply(caplog):
         "Model reply cut off at the token cap (16000 output tokens)"
     )
     assert "searches" not in caplog.text and "Pick" not in caplog.text
+
+
+# --- Tokens per call, so the jobs can say what they used ----------------------
+
+
+def test_each_reply_reports_its_input_and_output_tokens():
+    used = []
+    model = BedrockModel(
+        client=StubClient(text_response({"text": "ok"})),
+        on_usage=lambda input_tokens, output_tokens: used.append(
+            (input_tokens, output_tokens)
+        ),
+    )
+
+    model.respond("hi")
+
+    assert used == [(10, 5)]
+
+
+def test_a_reply_cut_off_at_the_token_cap_still_reports_its_tokens():
+    cut_off = text_response({"text": '{"searches": [{"origin": "NC'})
+    cut_off["stopReason"] = "max_tokens"
+    cut_off["usage"] = {"inputTokens": 1_200, "outputTokens": 16_000}
+    used = []
+    model = BedrockModel(
+        client=StubClient(cut_off), on_usage=lambda i, o: used.append((i, o))
+    )
+
+    with pytest.raises(ModelError):
+        model.respond("Pick searches")
+
+    assert used == [(1_200, 16_000)]

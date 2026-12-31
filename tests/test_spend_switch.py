@@ -20,7 +20,7 @@ from travel_scout.fakes import (
     InMemoryStorage,
 )
 from travel_scout.money import Money
-from travel_scout.spend import FirecrawlCreditCounter, MonthlySpend
+from travel_scout.spend import FirecrawlCreditCounter, ModelTokenCounter, MonthlySpend
 from travel_scout.ports import AwardSeat, Outcome
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
@@ -279,3 +279,38 @@ def test_a_new_run_starts_its_tally_from_zero():
     count.start_run()
 
     assert count.this_run() == {"positioning": 0, "cash": 0}
+
+
+# --- Model tokens per run, for each job's summary -----------------------------
+
+
+def test_the_token_counter_adds_up_this_runs_model_calls():
+    tokens = ModelTokenCounter()
+
+    tokens.start_run()
+    tokens.used(1_000, 200)
+    tokens.used(3_000, 4_500)
+
+    assert tokens.this_run() == {"input": 4_000, "output": 4_700, "calls": 2}
+
+
+def test_a_new_run_starts_its_token_tally_from_zero():
+    # A warm Lambda keeps the counter between runs.
+    tokens = ModelTokenCounter()
+    tokens.used(1_000, 200)
+
+    tokens.start_run()
+
+    assert tokens.this_run() == {"input": 0, "output": 0, "calls": 0}
+
+
+def test_each_model_call_logs_its_tokens_and_nothing_else(caplog):
+    # The Chat isn't a job with a summary, so its calls are added up from
+    # these lines.
+    tokens = ModelTokenCounter()
+
+    with caplog.at_level("INFO"):
+        tokens.used(1_000, 200)
+
+    [record] = caplog.records
+    assert record.getMessage() == "Model call: 1000 input tokens, 200 output tokens"
