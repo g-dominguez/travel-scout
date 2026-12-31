@@ -19,7 +19,7 @@ One result: an award flight plus the Positioning needed to reach it, shown with 
 _Avoid_: Option, itinerary, match, plan
 
 **Positioning**:
-The travel and stays that connect the award flight to the journey: from where you'll be (Nice on July 17) to its departure airport, and from its arrival airport to where you need to end up (NYC to LAX). A Positioning flight booked separately from the award is labeled as a separate ticket.
+The travel and stays that connect the award flight to the journey: from where you'll be (Nice on July 17) to its departure airport, and from its arrival airport to where you need to end up (NYC to LAX). A Positioning flight booked separately from the award is labeled as a separate ticket. A Positioning flight that can be paid either way, with an award or a cash fare, gives one Proposal for each.
 _Avoid_: Connection, bridge, transfer, feeder
 
 **Points Limit**:

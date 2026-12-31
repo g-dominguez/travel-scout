@@ -304,6 +304,31 @@ def test_positioning_after_the_award_flight_is_not_part_of_getting_to_the_hub():
     assert [s.destination for s in day.hubs[0].getting_there] == ["LHR"]
 
 
+def award_flight_to(hub, points=10_000, taxes="20"):
+    """A made-up award Positioning flight for the group of four."""
+    seats = GroupChoice(
+        booking_group="Ana & Ben & Cleo & Dev", cabin=Y, program="aeroplan",
+        points_per_seat=points, taxes_per_seat=usd(taxes), seats=4,
+    )
+    return replace(
+        flight_to(hub, cost=str(4 * int(taxes))),
+        labels=("award", "separate tickets"), choices=(seats,),
+    )
+
+
+def test_the_award_and_cash_versions_of_a_flight_say_how_the_hop_is_paid():
+    in_cash = proposal(origin="LHR", positioning=(flight_to("LHR"),))
+    with_points = proposal(origin="LHR", positioning=(award_flight_to("LHR"),))
+    alone = proposal(origin="LHR", flight="XX300", positioning=(flight_to("LHR"),))
+
+    [day] = days(in_cash, with_points, alone)
+
+    labels = {line.proposal_id: line.labels for line in day.hubs[0].lines}
+    assert labels[proposal_id(in_cash)] == ("cash hop NCE to LHR",)
+    assert labels[proposal_id(with_points)] == ("award hop NCE to LHR",)
+    assert labels[proposal_id(alone)] == ()
+
+
 def test_a_line_says_where_its_award_flight_lands_and_how_it_goes_on_from_there():
     # A made-up award flight to JFK, then a separate flight on to LAX with
     # no price found and one that cost $800 for four Travelers.

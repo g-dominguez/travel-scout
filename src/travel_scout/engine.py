@@ -721,10 +721,12 @@ class Engine:
         call and no prices."""
         kept = self._storage.proposals(brief_id)
         built = build_proposals(brief, seats, partners, self._today())
+        # Rebuilt Proposals have no Positioning yet, so they are matched
+        # without it: each version of a Proposal gets its flight's Last Seen.
         rebuilt = {proposal_id_of(p): p for p in built.proposals}
         refreshed = []
         for proposal in kept:
-            match = rebuilt.get(proposal_id_of(proposal))
+            match = rebuilt.get(proposal_id_of(replace(proposal, positioning=())))
             if match is None:
                 refreshed.append(proposal)
                 continue
@@ -812,7 +814,7 @@ class Engine:
         brief: Brief,
         built: BuiltProposals,
         partners: TransferPartnerList,
-    ) -> tuple[dict[int, tuple[PositioningPart, ...]], bool]:
+    ) -> tuple[dict[int, tuple[tuple[PositioningPart, ...], ...]], bool]:
         """Positioning for each Proposal that made the list and needs it, and
         whether it is complete: the model answered, no price lookup failed
         and no award Positioning search was skipped or failed. The model
@@ -848,7 +850,7 @@ class Engine:
             partners,
         )
         parts = {
-            i: pricer.parts(proposal, pick)
+            i: pricer.options(proposal, pick)
             for (i, proposal), pick in zip(needing, picks)
         }
         reasons = _shortfall_reasons(model_failed, prices.failed, legs_short)
@@ -1000,10 +1002,10 @@ class Engine:
             return None
         built = build_proposals(brief, seats, partners, self._today())
         for rebuilt in built.proposals:
+            # Positioning, and how it is paid, is part of the ID.
+            rebuilt = replace(rebuilt, positioning=proposal.positioning)
             if proposal_id_of(rebuilt) == proposal_id:
-                again = with_positioning(
-                    brief, BuiltProposals((rebuilt,)), {0: proposal.positioning}
-                )
+                again = with_positioning(brief, BuiltProposals((rebuilt,)), {})
                 return view_of(again.proposals[0])
         return None
 
