@@ -23,7 +23,8 @@ from travel_scout.proposal import PartKind, proposal_id
 from travel_scout.transfer_partners import TransferPartner, TransferPartnerList
 
 from briefs import PE, Y, europe_brief
-from travel_scout.brief import CardProgram
+from travel_scout.brief import BriefHistory, CardProgram
+from travel_scout.chat import Thread
 
 CHASE, AMEX, CAPITAL_ONE = CardProgram.CHASE, CardProgram.AMEX, CardProgram.CAPITAL_ONE
 NOW = datetime(2027, 2, 1, 12, tzinfo=timezone.utc)
@@ -75,7 +76,8 @@ def picks(*proposals) -> str:
 
 class World:
     def __init__(
-        self, seats, prices=None, replies=(), award_source=None, brief=None, **engine
+        self, seats, prices=None, replies=(), award_source=None, brief=None,
+        in_a_thread=False, **engine,
     ):
         self.award_source = award_source or FakeAwardSource(seats)
         self.prices = prices or FakePositioningPrices()
@@ -99,7 +101,14 @@ class World:
             **engine,
         )
         self.engine.keep_transfer_partners(PARTNERS)
-        self.brief_id = self.engine.draft(brief or europe_brief())
+        brief = brief or europe_brief()
+        if in_a_thread:  # as the Chat stores it, so the thread view can be read
+            self.brief_id = self.storage.add_thread(
+                Thread(owner_id=brief.owner_id, messages=(), card_version=1)
+            )
+            self.storage.save_brief(self.brief_id, BriefHistory(brief))
+        else:
+            self.brief_id = self.engine.draft(brief)
         self.engine.approve(self.brief_id, version=1)
         # The Plan step picks award searches across the Reach; here the seats
         # it would have found are saved as found.
@@ -1028,6 +1037,23 @@ def test_after_3_builds_in_a_row_fall_short_the_alert_goes_out():
     world.engine.send_alerts()
 
     assert len(alerts(world)) == 1
+
+
+def test_the_thread_says_the_last_build_was_short_until_a_build_finishes():
+    world = World(
+        award(), FakePositioningPrices(), replies=[end_by_flight()] * 2, in_a_thread=True
+    )
+    used = world.engine.call_share(world.brief_id).calls_a_day
+    for _ in range(used):
+        world.engine.run_due_searches()
+    world.found(award())
+
+    world.run()  # the award Positioning lookup is skipped for the call budget
+    assert world.engine.thread(world.brief_id).last_build_short
+
+    world.clock.advance(timedelta(days=1))
+    world.run()
+    assert not world.engine.thread(world.brief_id).last_build_short
 
 
 def test_the_weekly_summary_goes_out_while_alerts_wait():

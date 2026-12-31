@@ -146,7 +146,13 @@ export function ProposalsTab(props: { thread: Thread; onCallsUsed: (used: number
   const t = props.thread;
   if (t.cash_days.length > 0) return <CashProposals days={t.cash_days} pick={t.cash_pick} />;
   return (
-    <Proposals threadId={t.thread_id} days={t.days} picks={t.picks} onCallsUsed={props.onCallsUsed} />
+    <Proposals
+      threadId={t.thread_id}
+      days={t.days}
+      picks={t.picks}
+      lastBuildShort={t.last_build_short}
+      onCallsUsed={props.onCallsUsed}
+    />
   );
 }
 

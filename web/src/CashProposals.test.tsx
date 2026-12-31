@@ -209,6 +209,7 @@ function thread(overrides: Partial<Thread>): Thread {
     calls_a_day: 10,
     calls_used_today: 0,
     ended_because: null,
+    last_build_short: false,
     proposals: [],
     days: [],
     picks: { picks: [], trade: null },
@@ -225,6 +226,22 @@ describe("the Proposals tab", () => {
     expect(screen.getByRole("button", { name: /Hubtown/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Cheapest" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Search on Google Flights" })).toBeNull();
+  });
+
+  it("says when the last build couldn't check every price", () => {
+    render(
+      <ProposalsTab thread={thread({ days: awardDays, last_build_short: true })} onCallsUsed={() => {}} />,
+    );
+
+    expect(
+      screen.getByText("The last build couldn't check every price, so this list may change on the next one."),
+    ).toBeTruthy();
+  });
+
+  it("says nothing about the last build when it checked everything", () => {
+    render(<ProposalsTab thread={thread({ days: awardDays })} onCallsUsed={() => {}} />);
+
+    expect(screen.queryByText(/The last build couldn't check every price/)).toBeNull();
   });
 
   it("shows a Cash Brief's fares", () => {
