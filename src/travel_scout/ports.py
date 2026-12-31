@@ -219,6 +219,39 @@ class CashFares(Protocol):
 
 
 @dataclass(frozen=True)
+class CashSearch:
+    """One cash search a Cash Brief makes: one route, one departure date, one
+    Acceptable Cabin. `origin` and `destination` are an airport code or a
+    Google city code, as the Brief names its ends."""
+
+    origin: str
+    destination: str
+    on: date
+    cabin: Cabin
+
+
+@dataclass(frozen=True)
+class CashSearchRecord:
+    """One try of a cash search for one Brief. `failure` is the
+    CashFareError kind, or None when the search got an answer (fares found
+    or not)."""
+
+    brief_id: str
+    search: CashSearch
+    at: datetime  # when the search was made, UTC
+    failure: str | None = None
+
+
+@dataclass(frozen=True)
+class CashResult:
+    """What one good cash search returned, as the source gave it."""
+
+    search: CashSearch
+    seen_at: datetime  # UTC
+    result: CashFareResult
+
+
+@dataclass(frozen=True)
 class PlaceSuggestion:
     """A place Google Flights suggests for a name: a city (its `id` is a Google
     city code such as "/m/0abc1") or an airport (its `id` is the IATA code)."""
@@ -462,6 +495,31 @@ class Storage(Protocol):
 
     def thread_ids(self) -> list[str]:
         """Every thread's ID, oldest first."""
+        ...
+
+    def record_cash_search(self, record: CashSearchRecord) -> None:
+        """Add one cash search try to the record. Records are never changed;
+        storage may drop one 30 days after its search."""
+        ...
+
+    def cash_search_records(self, since: datetime) -> list[CashSearchRecord]:
+        """Every Brief's cash search tries made at or after `since`, oldest
+        first."""
+        ...
+
+    def save_cash_result(self, brief_id: str, result: CashResult) -> None:
+        """Keep what one good cash search returned, under its departure date,
+        cabin, route and when it was seen. Earlier results are kept too."""
+        ...
+
+    def cash_results(self, brief_id: str) -> list[CashResult]:
+        """The Brief's kept cash results, oldest seen first."""
+        ...
+
+    def add_cash_notice(self, brief_id: str, notice: str) -> bool:
+        """Note that the Brief was told something, such as "allowance on
+        2027-05-04". Returns False if it already was, so each notice is
+        given once."""
         ...
 
     def save_stretch_question(self, brief_id: str, question: "StretchQuestion") -> None:

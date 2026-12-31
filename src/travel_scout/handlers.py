@@ -3,7 +3,8 @@ and returns a short summary for the logs. No secret is ever in a summary.
 
 - `pick_searches`: once a day, the model picks each running Brief's searches
   (skipped at the spend cap, which shows in the warnings)
-- `run_searches`: through the day, searches within the call budget
+- `run_searches`: through the day, award searches within the call budget
+  and cash searches within the daily allowance
 - `build_proposals`: rebuilds each running Brief's Proposals (skipped at the
   spend cap)
 - `send_alerts`: emails instant alerts and weekly summaries; invoked with
@@ -58,6 +59,15 @@ def run_searches(event, context) -> dict:
         summary[brief_id] = {
             "calls_today": share.used_today,
             "calls_a_day": share.calls_a_day,
+        }
+    for brief_id in e.running_cash_brief_ids():
+        day = e.cash_day(brief_id)
+        summary[brief_id] = {
+            "cash_tries_today": day.tries,
+            "cash_failed_today": day.failed,
+            "cash_waiting_for_allowance": day.waiting_for_allowance,
+            "cash_credits_today": day.credits_used,
+            "no_cash_answer_yesterday": day.no_answer_yesterday,
         }
     return _done("run_searches", summary)
 

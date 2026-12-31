@@ -13,6 +13,8 @@ from travel_scout.ports import (
     AwardSourceError,
     CashFareError,
     CashFareResult,
+    CashResult,
+    CashSearchRecord,
     PlaceLookupError,
     PlaceSuggestion,
     Email,
@@ -106,7 +108,8 @@ class FakeCashFares:
     """Cash fare results from a dictionary keyed by (origin, destination, on,
     cabin). Missing means a search that found nothing. Records each search in
     `searches` as (origin, destination, on, cabin, party, filters). Set
-    `failing` to a CashFareError kind to fail every search that way;
+    `failing` to a CashFareError kind to fail every search that way, or
+    append kinds to `fail_next` to fail the next searches one by one;
     `credits_per_search` is what each search, failed or not, reports."""
 
     def __init__(
@@ -121,6 +124,7 @@ class FakeCashFares:
         self._on_credits = on_credits
         self.searches: list[tuple] = []
         self.failing: str | None = None
+        self.fail_next: deque[str] = deque()
 
     def search(
         self, origin, destination, on, cabin, party, *,
@@ -134,6 +138,8 @@ class FakeCashFares:
         self.searches.append((origin, destination, on, cabin, party, filters))
         if self._credits:
             self._on_credits(self._credits)
+        if self.fail_next:
+            raise CashFareError(self.fail_next.popleft(), "made-up failure")
         if self.failing is not None:
             raise CashFareError(self.failing, "made-up failure")
         found = self._results.get((origin, destination, on, cabin))
@@ -281,6 +287,9 @@ class InMemoryStorage:
         self._alert_histories: dict[str, AlertHistory] = {}
         self._threads: dict[str, Thread] = {}
         self._stretch_questions: dict[str, dict[int, StretchQuestion]] = {}
+        self._cash_records: list[CashSearchRecord] = []
+        self._cash_results: dict[str, list[CashResult]] = {}
+        self._cash_notices: set[tuple[str, str]] = set()
 
     def add_brief(self, history: BriefHistory) -> str:
         brief_id = f"brief-{len(self._briefs) + 1}"
@@ -371,3 +380,22 @@ class InMemoryStorage:
     def stretch_questions(self, brief_id: str) -> list[StretchQuestion]:
         found = self._stretch_questions.get(brief_id, {})
         return [found[number] for number in sorted(found)]
+
+    def record_cash_search(self, record: CashSearchRecord) -> None:
+        self._cash_records.append(record)
+
+    def cash_search_records(self, since: datetime) -> list[CashSearchRecord]:
+        found = [r for r in self._cash_records if r.at >= since]
+        return sorted(found, key=lambda r: r.at)
+
+    def save_cash_result(self, brief_id: str, result: CashResult) -> None:
+        self._cash_results.setdefault(brief_id, []).append(result)
+
+    def cash_results(self, brief_id: str) -> list[CashResult]:
+        return sorted(self._cash_results.get(brief_id, []), key=lambda r: r.seen_at)
+
+    def add_cash_notice(self, brief_id: str, notice: str) -> bool:
+        if (brief_id, notice) in self._cash_notices:
+            return False
+        self._cash_notices.add((brief_id, notice))
+        return True

@@ -4,6 +4,7 @@ It holds no state of its own between calls; everything lives in Storage.
 """
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -24,7 +25,9 @@ from travel_scout.brief import (
     PointsLimit,
     validate,
 )
+from travel_scout import cash_searches
 from travel_scout.cash_allowance import (
+    CREDITS_PER_SEARCH,
     DAILY_CASH_CREDITS,
     allowance_refusal,
     credits_a_day,
@@ -63,6 +66,10 @@ from travel_scout.ports import (
     AwardSeat,
     AwardSource,
     AwardSourceError,
+    CashFareError,
+    CashFares,
+    CashResult,
+    CashSearchRecord,
     Clock,
     Email,
     FoundSeats,
@@ -103,6 +110,7 @@ from travel_scout.proposal_builder import (
     with_positioning,
 )
 from travel_scout.search_picks import check_picks, prompt_for
+from travel_scout.spend import CASH, FirecrawlCredits
 from travel_scout.transfer_partners import TransferPartnerList
 
 logger = logging.getLogger(__name__)
@@ -165,6 +173,17 @@ class OpenedProposal:
 
 
 @dataclass(frozen=True)
+class CashDay:
+    """A Cash Brief's searching today (UTC), as the job summary shows it."""
+
+    tries: int  # cash searches tried today, retries included
+    failed: int  # of those, how many failed
+    waiting_for_allowance: int  # searches left for tomorrow: the allowance is used up
+    credits_used: int  # cash credits all Cash Briefs used today
+    no_answer_yesterday: bool  # every try yesterday failed
+
+
+@dataclass(frozen=True)
 class CallShare:
     """A Brief's part of today's calls, as its thread shows it."""
 
@@ -190,6 +209,8 @@ class Engine:
         leg_calls_a_day: int = LEG_CALLS_A_DAY,
         schedules: Schedules | None = None,
         places: PlaceFinder | None = None,
+        cash_fares: CashFares | None = None,
+        firecrawl_credits: FirecrawlCredits | None = None,
     ) -> None:
         """`planner_email` is where alerts and summaries go. `app_url` is the
         chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
@@ -199,7 +220,11 @@ class Engine:
         lookups (see `LEG_CALLS_A_DAY`). `schedules` turns the busy jobs on
         and off; None means they are always on, with nothing to switch.
         `places` turns city names in a Cash Brief into Google city codes;
-        None means cities can't be looked up, so the chat asks for airports."""
+        None means cities can't be looked up, so the chat asks for airports.
+        `cash_fares` searches Cash Briefs' fares, within the daily allowance
+        read from `firecrawl_credits`; without both, no cash search is made."""
+        self._cash_fares = cash_fares
+        self._firecrawl_credits = firecrawl_credits
         self._schedules = schedules
         self._places = places
         self._leg_calls_a_day = leg_calls_a_day
@@ -288,7 +313,10 @@ class Engine:
         ]
 
     def run_due_searches(self) -> None:
+        """One run of the search job: at most one cash search (see
+        `cash_searches`), then award searches within the call budget."""
         self._end_briefs_past_arrive_by()
+        self._run_cash_search()
         for brief_id, brief in self._running_award_briefs():
             if len(self._calls_today()) >= DAILY_CALLS:
                 return
@@ -325,6 +353,140 @@ class Engine:
                 # No seats clears only this search's seats.
                 self._storage.drop_found_seats(brief_id, search)
             self._drop_covered(brief_id, search)
+
+    def _run_cash_search(self) -> None:
+        if self._cash_fares is None or self._firecrawl_credits is None:
+            return
+        today = self._today()
+        now = self._clock.now()
+        briefs = self._running_cash_briefs()
+        if not briefs:
+            return
+        self._say_failed_yesterday(briefs, today)
+        records = self._cash_records_today()
+        if any(r.failure == CashFareError.OUT_OF_CREDITS for r in records):
+            return  # Firecrawl said it is out of credits; wait for tomorrow
+        queue = cash_searches.queue(briefs, today)
+        due = cash_searches.next_search(queue, records, now)
+        if due is None:
+            return
+        used = self._firecrawl_credits.used_on(today, CASH)
+        if used + CREDITS_PER_SEARCH > DAILY_CASH_CREDITS:
+            self._say_allowance_used(queue, records, today)
+            return
+        brief = dict(briefs)[due.brief_id]
+        search = due.search
+        try:
+            result = self._cash_fares.search(
+                search.origin,
+                search.destination,
+                search.on,
+                search.cabin.value.replace(" ", "_"),
+                brief.party,
+                max_stops=brief.max_stops,
+                airlines=brief.airlines,
+                avoid_connections=brief.avoid_connections,
+            )
+        except CashFareError as e:
+            logger.warning("Cash search for Brief %s failed: %s", due.brief_id, e.kind)
+            self._storage.record_cash_search(
+                CashSearchRecord(due.brief_id, search, now, failure=e.kind)
+            )
+            if e.kind == CashFareError.OUT_OF_CREDITS:
+                for brief_id, _ in briefs:
+                    if self._storage.add_cash_notice(brief_id, f"out of credits {today}"):
+                        self._note(
+                            brief_id,
+                            "Firecrawl is out of credits, so cash searching has "
+                            "stopped for today (UTC). It starts again tomorrow.",
+                        )
+            return
+        self._storage.record_cash_search(CashSearchRecord(due.brief_id, search, now))
+        self._storage.save_cash_result(due.brief_id, CashResult(search, now, result))
+
+    def cash_results(self, brief_id: str) -> list[CashResult]:
+        """What each good cash search for the Brief returned, oldest first."""
+        return self._storage.cash_results(brief_id)
+
+    def cash_day(self, brief_id: str) -> "CashDay":
+        """How the Brief's cash searching is going today (UTC), for the job
+        summary."""
+        today = self._today()
+        records = self._cash_records_today()
+        mine = [r for r in records if r.brief_id == brief_id]
+        used = self._firecrawl_credits.used_on(today, CASH) if self._firecrawl_credits else 0
+        waiting = 0
+        if used + CREDITS_PER_SEARCH > DAILY_CASH_CREDITS:
+            queue = cash_searches.queue(self._running_cash_briefs(), today)
+            waiting = sum(
+                1 for due in cash_searches.untried(queue, records) if due.brief_id == brief_id
+            )
+        yesterday = self._cash_tries_on(today - timedelta(days=1)).get(brief_id, [])
+        return CashDay(
+            tries=len(mine),
+            failed=sum(1 for r in mine if r.failure),
+            waiting_for_allowance=waiting,
+            credits_used=used,
+            no_answer_yesterday=bool(yesterday) and all(r.failure for r in yesterday),
+        )
+
+    def _cash_tries_on(self, day: date) -> dict[str, list[CashSearchRecord]]:
+        """Each Brief's cash search tries on a UTC day, oldest first."""
+        since = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        tries: dict[str, list[CashSearchRecord]] = {}
+        for record in self._storage.cash_search_records(since=since):
+            if record.at.astimezone(timezone.utc).date() == day:
+                tries.setdefault(record.brief_id, []).append(record)
+        return tries
+
+    def _say_failed_yesterday(self, briefs, today: date) -> None:
+        """Tells each Brief whose every cash search try yesterday failed, once."""
+        yesterday = today - timedelta(days=1)
+        tries = self._cash_tries_on(yesterday)
+        for brief_id, _ in briefs:
+            tried = tries.get(brief_id, [])
+            if not tried or not all(r.failure for r in tried):
+                continue
+            if self._storage.add_cash_notice(brief_id, f"no answer {yesterday}"):
+                self._note(
+                    brief_id,
+                    f"No cash search for this Brief got an answer on {yesterday}: "
+                    f"{'its only try' if len(tried) == 1 else f'all {len(tried)} tries'} "
+                    "failed (Google blocked or limited them, or they timed out). "
+                    "The last good results stay as they were.",
+                )
+
+    def _say_allowance_used(self, queue, records, today: date) -> None:
+        """Tells each Brief with searches still to make today, once a day,
+        that they wait for tomorrow."""
+        waiting = Counter(
+            due.brief_id for due in cash_searches.untried(queue, records)
+        )
+        for brief_id, count in waiting.items():
+            if self._storage.add_cash_notice(brief_id, f"allowance {today}"):
+                self._note(
+                    brief_id,
+                    f"Today's cash allowance of {DAILY_CASH_CREDITS} credits is "
+                    f"used up, so {count} of this Brief's searches "
+                    f"{'waits' if count == 1 else 'wait'} until tomorrow (UTC).",
+                )
+
+    def _note(self, brief_id: str, text: str) -> None:
+        """Says something in the Brief's thread. Briefs without a thread
+        (added by the admin tool) are told nothing."""
+        try:
+            thread = self._storage.thread(brief_id)
+        except KeyError:
+            return
+        self._storage.save_thread(brief_id, thread.add(self._message(MessageKind.NOTE, text)))
+
+    def _cash_records_today(self) -> list[CashSearchRecord]:
+        today = self._today()
+        midnight = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
+        return self._storage.cash_search_records(since=midnight)
+
+    def _running_cash_briefs(self) -> list[tuple[str, CashBrief]]:
+        return [(i, b) for i, b in self._running_briefs() if isinstance(b, CashBrief)]
 
     def _drop_covered(self, brief_id: str, search: AwardSearch) -> None:
         """Forget what earlier searches found when this one covered their
@@ -945,6 +1107,10 @@ class Engine:
     def running_award_brief_ids(self) -> list[str]:
         """The IDs of running award Briefs: the ones the award jobs work on."""
         return [brief_id for brief_id, _ in self._running_award_briefs()]
+
+    def running_cash_brief_ids(self) -> list[str]:
+        """The IDs of running Cash Briefs: the ones cash searches are made for."""
+        return [brief_id for brief_id, _ in self._running_cash_briefs()]
 
     def _running_award_briefs(self) -> list[tuple[str, Brief]]:
         return [(i, b) for i, b in self._running_briefs() if isinstance(b, Brief)]
