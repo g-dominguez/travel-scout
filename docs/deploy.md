@@ -70,6 +70,15 @@ The deploy prints these outputs; keep them for the steps below:
 - `AppUrl`: the chat page (`https://<id>.cloudfront.net`). A Brief's thread is at `AppUrl/briefs/<Brief ID>`, the link alert emails use.
 - `UserPoolId`, `UserPoolClientId`, `LoginUrl`: the login
 - `ChatApiUrl`, `ChatFunction`, `ChatFunctionLogs`: the chat API and its Lambda
+- `BusyRules`: the names of the busy jobs' rules (see below); the admin command line reads it
+
+### The busy jobs turn themselves on and off
+
+RunSearches, BuildProposals and SendAlerts (the "busy" rules) only run while a Brief is running. Approving a Brief, in the chat or with the admin command line, turns their rules on. The PickSearchesDaily run at 00:05 UTC first ends Briefs past "arrive by", then turns the busy rules off if no Brief is running, or on if one is; its log says which. Ending a Brief (Booked, Stop, "arrive by" passed) turns nothing off by itself: the next 00:05 check does. PickSearchesDaily is never turned off.
+
+A deploy that changes one of the busy rules resets it to ENABLED. That's expected and harmless: with no Brief running, the jobs find nothing to do, and the next 00:05 check turns the rule off again.
+
+If turning the rules on fails at approval, the Brief is still approved, the thread's Approved message says searches start after the next daily check, and the Chat log has the error.
 
 The deploy also writes `config.json` next to the page with the API URL, login URL and app client ID, so the page needs no other configuration. CloudFront can take a few minutes to serve a new deploy everywhere.
 
@@ -134,7 +143,7 @@ uv run python -m travel_scout.admin --table $TABLE keep-transfer-partners ~/trav
 uv run python -m travel_scout.admin --table $TABLE add-brief ~/travel-scout/brief.json
 ```
 
-`add-brief` stores the Brief as version 1 and approves it, printing its ID, or lists the reasons it can't be approved. From then on the scheduled searches spend its share of the 600 daily seats.aero calls. To stop it: `... stop BRIEF_ID`.
+`add-brief` stores the Brief as version 1 and approves it, printing its ID, or lists the reasons it can't be approved. It turns the busy jobs on using the stack's `BusyRules` output (`--stack`, default `TravelScout`), so your credentials need `cloudformation:DescribeStacks` and `events:EnableRule`; if that fails, it says searches start after the next daily check at 00:05 UTC. From then on the scheduled searches spend its share of the 600 daily seats.aero calls. To stop it: `... stop BRIEF_ID`.
 
 ## Check one run: search picks, then searches, then Proposals
 
@@ -231,7 +240,7 @@ To check the scheduled path too, invoke it with `--payload '{}'`: the result lis
 
 ## Pausing and removing
 
-- Pause the schedules without deleting anything: disable the EventBridge rules in the console, or stop the Briefs with the admin command line.
+- Pause the schedules without deleting anything: stop the Briefs (in the chat or with the admin command line); the 00:05 UTC check then turns the busy rules off. Disabling a rule by hand in the console works too, but approving a Brief or the 00:05 check turns the busy rules back on while a Brief is running.
 - `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles, the SES sender identity (when the stack created it), the chat API, the page's bucket and its CloudFront distribution. The table and the Cognito user pool are kept (their removal policy is Retain), and so are the secrets, which the stack never owned. The login domain is removed with the stack, so a later deploy makes a new, empty user pool with the same login URL: make the Planner's user again, and delete the old pool by hand.
 
 ## Running the chat page locally

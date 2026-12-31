@@ -540,3 +540,77 @@ def test_only_the_jobs_the_switch_stops_can_read_the_budget(with_email):
         for job in ("PickSearches", "RunSearches", "BuildProposals", "Chat")
         for a in actions(role_statements(with_email, job))
     )
+
+
+# --- Turning the busy jobs on and off (issue #43) ----------------------------
+
+BUSY_RULES = ("RunSearchesThroughTheDay", "BuildProposalsRegularly", "SendAlertsRegularly")
+
+
+def rule_ids(template: Template) -> dict[str, str]:
+    """Each rule's logical ID by the name the stack gives it."""
+    ids = {}
+    for logical_id in template.find_resources("AWS::Events::Rule"):
+        for name in (*BUSY_RULES, "PickSearchesDaily"):
+            if logical_id.startswith(name):
+                ids[name] = logical_id
+    return ids
+
+
+def rule_statements(template: Template, function_id: str) -> list[dict]:
+    return [
+        s
+        for s in role_statements(template, function_id)
+        if any(a.startswith("events:") for a in actions([s]))
+    ]
+
+
+def test_the_chat_turns_the_busy_rules_on_and_only_pick_searches_turns_them_off(emailing):
+    ids = rule_ids(emailing)
+    busy_arns = [{"Fn::GetAtt": [ids[name], "Arn"]} for name in BUSY_RULES]
+    for function_id, allowed in (
+        ("Chat", {"events:EnableRule"}),
+        ("PickSearches", {"events:EnableRule", "events:DisableRule"}),
+    ):
+        [statement] = rule_statements(emailing, function_id)
+        assert actions([statement]) == allowed
+        assert sorted(statement["Resource"], key=json.dumps) == sorted(busy_arns, key=json.dumps)
+        assert ids["PickSearchesDaily"] not in json.dumps(statement)
+    for job in ("RunSearches", "BuildProposals", "SendAlerts"):
+        assert rule_statements(emailing, job) == []
+
+
+def test_only_the_chat_and_pick_searches_get_the_busy_rule_names(emailing):
+    ids = rule_ids(emailing)
+    functions = emailing.find_resources("AWS::Lambda::Function")
+    names = {
+        f["Properties"]["Handler"]: f["Properties"]["Environment"]["Variables"][
+            "TRAVEL_SCOUT_BUSY_RULES"
+        ]
+        for f in functions.values()
+        if "TRAVEL_SCOUT_BUSY_RULES"
+        in f["Properties"].get("Environment", {}).get("Variables", {})
+    }
+    assert set(names) == {
+        "travel_scout.chat_api.handler",
+        "travel_scout.handlers.pick_searches",
+    }
+    for value in names.values():
+        refs = json.dumps(value)
+        assert all(ids[name] in refs for name in BUSY_RULES)
+        assert ids["PickSearchesDaily"] not in refs
+
+
+def test_the_busy_rule_names_are_a_stack_output_for_the_admin_command_line(emailing):
+    ids = rule_ids(emailing)
+    [output] = [o for name, o in emailing.find_outputs("*").items() if name == "BusyRules"]
+    refs = json.dumps(output["Value"])
+    assert all(ids[name] in refs for name in BUSY_RULES)
+    assert ids["PickSearchesDaily"] not in refs
+
+
+def test_without_alerts_the_busy_rules_are_the_two_left(template):
+    ids = rule_ids(template)
+    assert "SendAlertsRegularly" not in ids
+    [statement] = rule_statements(template, "PickSearches")
+    assert len(statement["Resource"]) == 2

@@ -14,6 +14,9 @@ Lambda's environment. The CDK stack (`infra/`) sets every variable below.
 - TRAVEL_SCOUT_SPEND_CAP_USD: the monthly spend cap (default $25)
 - TRAVEL_SCOUT_FIRECRAWL_USD_PER_CREDIT: Firecrawl's price per credit
   (default: a placeholder, see `travel_scout.spend`)
+- TRAVEL_SCOUT_BUSY_RULES: the busy jobs' EventBridge rule names (set only on
+  the chat and the search picks job, which turn them on and off; see
+  `travel_scout.eventbridge`)
 
 Secret values are read at run time, kept in memory only, and never logged.
 """
@@ -35,6 +38,7 @@ from travel_scout.aws_spend import (
 from travel_scout.bedrock import MODEL_ID_VARIABLE, BedrockModel
 from travel_scout.dynamodb import TABLE_VARIABLE, DynamoDbStorage
 from travel_scout.engine import MONTHLY_SPEND_CAP_USD, Engine
+from travel_scout.eventbridge import BUSY_RULES_VARIABLE, EventBridgeSchedules, rule_names
 from travel_scout.firecrawl import FirecrawlPositioningPrices
 from travel_scout.seats_aero import SeatsAeroAwardSource
 from travel_scout.spend import (
@@ -147,6 +151,7 @@ def hosted_engine(environ=os.environ) -> Engine:
         planner_email=environ.get(PLANNER_EMAIL_VARIABLE, ""),
         app_url=environ.get(APP_URL_VARIABLE, ""),
         spend_cap_usd=_decimal(environ, SPEND_CAP_VARIABLE, MONTHLY_SPEND_CAP_USD),
+        schedules=EventBridgeSchedules(rule_names(environ.get(BUSY_RULES_VARIABLE))),
     )
 
 
