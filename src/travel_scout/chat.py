@@ -9,8 +9,8 @@ The split of work is strict:
   Planner didn't actually give (`apply_extraction`), builds the Brief and its
   card, and approval goes through the Brief's own validation.
 
-One thread per Brief: the thread's ID is the Brief's ID, so the alert link
-`{app_url}/briefs/{id}` opens it. A thread is a list of messages of a few
+One thread per Brief: the thread's ID is the Brief's ID, the ID the chat
+API's `/briefs/{id}` routes take. A thread is a list of messages of a few
 kinds (`MessageKind`). Later kinds (Proposals, Stretch questions, Booked,
 Stop) are added as new kinds with their own optional fields on `Message`.
 """

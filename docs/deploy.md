@@ -11,9 +11,7 @@ The stack (`infra/stack.py`, ADR 0003) holds one DynamoDB table and three schedu
 
 Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend the same seats.aero calls. Each Searches run also makes at most one Cash Brief search on Google Flights through Firecrawl, spread through the UTC day within the daily cash allowance (150 credits); its summary gives each Cash Brief's tries, failures and searches waiting for the allowance. The Alerts job and its SES identity are only in the stack when `plannerEmail` is set (see [Email](#email-alerts-weekly-summaries-and-a-test-email)). The stack also holds the spend cap's AWS Budget (see [Spend cap](#spend-cap)).
 
-The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table, calls Bedrock, and reads the seats.aero key to recheck an opened Proposal's seats). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
-
-Since issue #78 (ADR 0005) the chat API trusts Travel Tabby's prod user pool, not Scout's own: the Planner signs in through Travel Tabby and reaches Scout from its Scout tab. Scout's own pool and page are still deployed until that tab works, but the API no longer accepts their sign-in. See [Sign in through Travel Tabby](#sign-in-through-travel-tabby).
+The chat API (issue #14, `infra/chat.py`) is in the stack too: an API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table, calls Bedrock, and reads the seats.aero key to recheck an opened Proposal's seats. Its screens are the Scout tab in Travel Tabby's web app, which ships from Travel Tabby's repo (ADR 0005), and the Planner signs in through Travel Tabby (see [Sign in through Travel Tabby](#sign-in-through-travel-tabby)). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
 
 ## Prerequisites
 
@@ -21,11 +19,10 @@ Since issue #78 (ADR 0005) the chat API trusts Travel Tabby's prod user pool, no
 2. **A US Region.** The default model is the `us.anthropic.claude-sonnet-4-6` inference profile (the newest Claude model this account can call; Claude 5 models returned "not available for this account" on 2026-12-27), which is called from a US Region such as `us-east-1`, `us-east-2` or `us-west-2`. Set `AWS_REGION` (or `CDK_DEFAULT_REGION`) to it.
 3. **Bedrock model access.** The account must be able to call the model. If Anthropic models haven't been used in the account before, submit Anthropic's use case form in the Bedrock console first.
 4. **Lambda concurrency.** The stack reserves 3 concurrent executions (4 with the Alerts job), and Lambda keeps at least 10 unreserved. Check that `aws lambda get-account-settings` shows `ConcurrentExecutions` of at least 14. New accounts sometimes have 10; request an increase in Service Quotas if so.
-5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2` and the chat page). No global CDK install is needed.
-6. **The chat page, built**, before every `synth`, `diff` or `deploy`: `npm --prefix web ci && npm --prefix web run build`. Synth stops with a message if `web/dist` is missing.
-7. **Travel Tabby's prod stage, deployed first, in the same Region.** It writes `/travel-tabby/prod/user-pool-id` and `/travel-tabby/prod/web-client-id` to SSM; the stack reads them when it deploys, and the deploy fails if either is missing.
-8. **The Planner allow-list** in SSM, `/travel-scout/planner-emails` (see [Sign in through Travel Tabby](#sign-in-through-travel-tabby)). The deploy fails without it.
-9. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
+5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2`). No global CDK install is needed.
+6. **Travel Tabby's prod stage, deployed first, in the same Region.** It writes `/travel-tabby/prod/user-pool-id` and `/travel-tabby/prod/web-client-id` to SSM; the stack reads them when it deploys, and the deploy fails if either is missing.
+7. **The Planner allow-list** in SSM, `/travel-scout/planner-emails` (see [Sign in through Travel Tabby](#sign-in-through-travel-tabby)). The deploy fails without it.
+8. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
 
 ## Secrets the stack expects
 
@@ -56,7 +53,7 @@ npx aws-cdk@2 diff TravelScout # what would change
 npx aws-cdk@2 deploy TravelScout
 ```
 
-Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl` (default: the chat page's CloudFront URL, so it rarely needs setting), `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60), `senderEmail`, `manageSenderIdentity` (default true), `sendAlertsEveryMinutes` (default 10), the spend cap settings (`monthlySpendCapUsd`, `firecrawlUsdPerCredit`, `budgetName`), and for the chat `loginDomainPrefix` (default `travel-scout-<account ID>`; the Cognito login domain prefix, which must be unused in the Region) and `devUrl` (e.g. `http://localhost:5173`, to sign in from a page run locally; leave empty in normal use). The email settings are explained under [Email](#email-alerts-weekly-summaries-and-a-test-email).
+Optional context, given with `-c key=value` or in `cdk.json`: `modelId`, `plannerEmail`, `appUrl` (default: `https://travel-tabby.com`, so it rarely needs setting), `searchEveryMinutes` (default 2), `buildProposalsEveryMinutes` (default 60), `senderEmail`, `manageSenderIdentity` (default true), `sendAlertsEveryMinutes` (default 10), and the spend cap settings (`monthlySpendCapUsd`, `firecrawlUsdPerCredit`, `budgetName`). The email settings are explained under [Email](#email-alerts-weekly-summaries-and-a-test-email).
 
 The repo is public, so don't put your email address or app URL in the committed `cdk.json`. Pass them with `-c` on every `cdk` command, or keep them in `~/.cdk.json` (CDK's per-user settings file, outside the repo):
 
@@ -71,8 +68,6 @@ The deploy prints these outputs; keep them for the steps below:
 - `TableName`
 - `PickSearchesFunction`, `RunSearchesFunction`, `BuildProposalsFunction`, and `SendAlertsFunction` when `plannerEmail` is set
 - `...FunctionLogs`: each job's log group
-- `AppUrl`: the chat page (`https://<id>.cloudfront.net`). A Brief's thread is at `AppUrl/briefs/<Brief ID>`, the link alert emails use.
-- `UserPoolId`, `UserPoolClientId`, `LoginUrl`: the login
 - `ChatApiUrl`, `ChatFunction`, `ChatFunctionLogs`: the chat API and its Lambda
 - `BusyRules`: the names of the busy jobs' rules (see below); the admin command line reads it
 
@@ -83,8 +78,6 @@ RunSearches, BuildProposals and SendAlerts (the "busy" rules) only run while a B
 A deploy that changes one of the busy rules resets it to ENABLED. That's expected and harmless: with no Brief running, the jobs find nothing to do, and the next 00:05 check turns the rule off again.
 
 If turning the rules on fails at approval, the Brief is still approved, the thread's Approved message says searches start after the next daily check, and the Chat log has the error.
-
-The deploy also writes `config.json` next to the page with the API URL, login URL and app client ID, so the page needs no other configuration. CloudFront can take a few minutes to serve a new deploy everywhere.
 
 ## Sign in through Travel Tabby
 
@@ -99,15 +92,13 @@ aws ssm put-parameter --type String --name /travel-scout/planner-emails \
 
 The deploy copies it into the chat Lambda's settings, so a change to the list takes effect at the next deploy. ADR 0001 still holds: before adding anyone but the Planner, check seats.aero's terms for a Pro key.
 
-The API allows calls from `https://travel-tabby.com` (and `devUrl`, if set). The token it receives also works on Travel Tabby's API, so the chat Lambda never logs or stores the `Authorization` header and never passes it to the model.
+The API allows calls from `https://travel-tabby.com` only. The token it receives also works on Travel Tabby's API, so the chat Lambda never logs or stores the `Authorization` header and never passes it to the model.
 
 ### Move existing threads and Briefs to the new owner ID
 
-A thread's and a Brief's owner ID is the token's `sub`, and the Planner's `sub` in Travel Tabby's pool differs from the one in Scout's old pool, so after the switch the chat would show no threads. Move them once, right after the deploy that switches the sign-in, with your own credentials:
+A thread's and a Brief's owner ID is the token's `sub`, and the Planner's `sub` in Travel Tabby's pool differed from the one in Scout's old pool. They were moved once, on 2027-01-01, right after the deploy that switched the sign-in. The command stays for moving them again, for example to another pool, with your own credentials. OLD_ID is the owner ID on the existing records.
 
 ```sh
-# The old ID: the Planner's sub in Scout's old pool (UserPoolId output).
-aws cognito-idp list-users --user-pool-id <UserPoolId> --query 'Users[].Attributes[?Name==`sub`].Value'
 # The new ID: the Planner's sub in Travel Tabby's prod pool.
 aws cognito-idp list-users --user-pool-id "$(aws ssm get-parameter --name /travel-tabby/prod/user-pool-id --query Parameter.Value --output text)" \
   --filter 'email = "planner@example.com"' --query 'Users[].Attributes[?Name==`sub`].Value'
@@ -118,35 +109,27 @@ uv run python -m travel_scout.admin --table <TableName> rekey-owner OLD_ID NEW_I
 
 It moves every thread, Brief and Cash Brief (every version) with the old ID and leaves any other owner's alone. It prints counts only. Running it again moves nothing. Each record is read and written whole, so run it when no job is writing, not in the minutes after an approval or a Booked or Stop.
 
-## Create the Planner's login (Scout's old pool)
+### Remove Scout's old pool (once, after the issue #80 deploy)
 
-Scout's own pool no longer reaches the chat API (see above); this stays until the pool is removed.
-
-There is no sign-up page: the user pool only takes users made by an administrator. Make the one user from the CLI with your own credentials, using the `UserPoolId` output and the Planner's email:
+Scout had its own user pool until issue #80. The deploy that removed it from the stack deleted its login domain and app client, but kept the pool itself (its removal policy was Retain). Delete it by hand once the Scout tab still works after that deploy:
 
 ```sh
-aws cognito-idp admin-create-user --user-pool-id <UserPoolId> \
-  --username planner@example.com \
-  --user-attributes Name=email,Value=planner@example.com Name=email_verified,Value=true \
-  --desired-delivery-mediums EMAIL
+aws cognito-idp list-user-pools --max-results 60 --query "UserPools[?Name=='travel-scout-planner']"
+aws cognito-idp delete-user-pool --user-pool-id <the pool's ID>
 ```
-
-Cognito emails a temporary password (valid 3 days). Open `AppUrl`, sign in with it, and set a password of at least 12 characters with upper and lower case letters and a digit. Marking the email verified is safe here because you typed the address yourself; it lets "Forgot your password?" reach it. Time-based one-time passwords (an authenticator app) can be turned on for the user; SMS isn't set up.
-
-The page keeps the sign-in for the browser tab only and signs in again after an hour, usually without asking while the login session lasts. Sign out from the page's header.
 
 ## Write a Brief in the chat
 
-Open `AppUrl` on a phone or a laptop, describe the trip and send. A Stretch is read as the most a limit may bend to: "60k-70k a seat" is a Points Limit of 60,000 with a Stretch up to 70,000, and the card shows it that way. A top below its limit is left out, with a note saying so. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
+Open the Scout tab in Travel Tabby on a phone or a laptop, describe the trip and send. A Stretch is read as the most a limit may bend to: "60k-70k a seat" is a Points Limit of 60,000 with a Stretch up to 70,000, and the card shows it that way. A top below its limit is left out, with a note saying so. Travel Scout asks about every required value still missing (each Booking Group's Acceptable Cabins and card programs, a Points Limit for each cabin some group accepts, the Cash Limit, dates and airports) and then shows a Brief card of exact values. Nothing runs until you tap Approve on the latest card. To change a Brief later, say what to change in its thread: a new card (a new version) appears, the approved version keeps running until you approve the new one. Each thread shows its share of the 600 daily seats.aero calls.
 
-Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the page shows an error and the message can be sent again. Message text is never logged.
+Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the tab shows an error and the message can be sent again. Message text is never logged.
 
 ### Proposals, Stretch questions, Booked and Stop
 
 A running Brief's thread lists its current Proposals, best first, with every detail: flights, each Booking Group's cabin, program, points per seat and transfer, labels, cash lines, seats left, booking links and the "copy for the group" text (Positioning included), with a Copy button.
 
 - **Opening a Proposal** rechecks its seats with one seats.aero call for that route and day, counted against the Brief's share and recorded in the search record like any search. It doesn't when the share is used up, the Brief has ended, or the same recheck ran in the last 10 minutes; the Proposal then shows the seats last seen and says why. A failed call says so too.
-- **Stretch questions.** When a build of Proposals leaves a Brief with none, and some found flight would make one if a single cabin's Points Limit bent past its Stretch, Travel Scout asks in the thread to go up to the fewest points per seat that would do it. The alerts job emails the question with a link to it (`AppUrl/briefs/<id>#stretch-<n>`), once. Searching carries on within the current limits meanwhile. Only one question waits at a time. **Yes** runs a new version at once with that cabin's Stretch raised (Proposals past the Points Limit are labeled stretched); **No** changes nothing, and that cabin isn't asked about again at that many points or more. The Cash Limit only flags and "arrive by" isn't searched past, so only Points Limits are asked about. Briefs added with the admin command have no thread and are never asked.
+- **Stretch questions.** When a build of Proposals leaves a Brief with none, and some found flight would make one if a single cabin's Points Limit bent past its Stretch, Travel Scout asks in the thread to go up to the fewest points per seat that would do it. The alerts job emails the question with a link (`{appUrl}/#stretch-<n>`), once. Searching carries on within the current limits meanwhile. Only one question waits at a time. **Yes** runs a new version at once with that cabin's Stretch raised (Proposals past the Points Limit are labeled stretched); **No** changes nothing, and that cabin isn't asked about again at that many points or more. The Cash Limit only flags and "arrive by" isn't searched past, so only Points Limits are asked about. Briefs added with the admin command have no thread and are never asked.
 - **Booked** and **Stop** end the Brief: no more searches, Proposals or alerts.
 
 The schedules start as soon as the deploy finishes. With no running Brief, every run does nothing and makes no outside calls.
@@ -237,14 +220,14 @@ A missing or unreadable secret fails the run with `Couldn't read secret <name> (
 
 ## Email: alerts, weekly summaries and a test email
 
-The Alerts job runs `Engine.send_alerts()` every 10 minutes: an email as soon as a Proposal is new (or worth a repeat), and each running Brief's weekly summary when it's due. Every email links to the Brief's thread at `{appUrl}/briefs/{brief_id}`. Email goes out through Amazon SES, plain text, from the sender address to `plannerEmail`.
+The Alerts job runs `Engine.send_alerts()` every 10 minutes: an email as soon as a Proposal is new (or worth a repeat), and each running Brief's weekly summary when it's due. Every email links to `{appUrl}/`, Travel Tabby's home page, where the Planner taps Scout: Travel Tabby has no address per Brief yet (issue #84). Email goes out through Amazon SES, plain text, from the sender address to `plannerEmail`.
 
 ### Settings
 
 | Context key | What it is |
 |---|---|
 | `plannerEmail` | Where alerts go. Without it the stack has no Alerts job and no SES identity, and `synth` warns. |
-| `appUrl` | The chat's base URL, used in each email's link. Defaults to the chat page's CloudFront URL (the `AppUrl` output); set it only for another address. |
+| `appUrl` | Where each email's link goes. Defaults to `https://travel-tabby.com`; set it only for another address. |
 | `senderEmail` | The From address. Empty (the default) means the Planner's own address. |
 | `manageSenderIdentity` | `true` (default): the stack creates the sender's SES email identity. `false`: you verified it (or its domain) in SES yourself. |
 | `sendAlertsEveryMinutes` | How often the Alerts job runs (default 10). A new Proposal is emailed within this long of being built. |
@@ -290,8 +273,4 @@ To check the scheduled path too, invoke it with `--payload '{}'`: the result lis
 ## Pausing and removing
 
 - Pause the schedules without deleting anything: stop the Briefs (in the chat or with the admin command line); the 00:05 UTC check then turns the busy rules off. Disabling a rule by hand in the console works too, but approving a Brief or the 00:05 check turns the busy rules back on while a Brief is running.
-- `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles, the SES sender identity (when the stack created it), the chat API, the page's bucket and its CloudFront distribution. The table and the Cognito user pool are kept (their removal policy is Retain), and so are the secrets, which the stack never owned. The login domain is removed with the stack, so a later deploy makes a new, empty user pool with the same login URL: make the Planner's user again, and delete the old pool by hand.
-
-## Running the chat page locally
-
-`cd web && npm run dev` serves the page at `http://localhost:5173`. Copy `web/config.example.json` to `web/public/config.json` (it's git-ignored) and fill it from the outputs (`ChatApiUrl`, `LoginUrl`, `UserPoolClientId`), and deploy once with `-c devUrl=http://localhost:5173` so the login and the API accept that origin. Remove `devUrl` again afterwards.
+- `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles, the SES sender identity (when the stack created it) and the chat API. The table is kept (its removal policy is Retain), and so are the secrets, which the stack never owned.

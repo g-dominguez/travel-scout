@@ -30,9 +30,8 @@ Serverless on AWS, defined with the AWS CDK in one stack ([ADR 0003](docs/adr/00
 
 ```mermaid
 flowchart LR
-    Browser["Phone or browser<br/>(React chat page)"] -->|sign in| Cognito["Amazon Cognito"]
-    Browser --> CF["CloudFront + S3"]
-    Browser -->|chat| API["API Gateway<br/>(JWT authorizer)"]
+    Tabby["Travel Tabby's Scout tab<br/>(phone or browser)"] -->|sign in| Cognito["Travel Tabby's<br/>Cognito pool"]
+    Tabby -->|chat| API["API Gateway<br/>(JWT authorizer)"]
     API --> Chat["Lambda: chat"]
     Sched["EventBridge schedules"] --> Jobs["Lambdas: search picks,<br/>searches, build Proposals, alerts"]
     Chat --> DDB["DynamoDB<br/>(one table)"]
@@ -55,13 +54,13 @@ flowchart LR
 - The seats.aero and Firecrawl keys stay in Secrets Manager and are read at run time, never passed through CDK.
 - Every resource carries a cost tag, so Cost Explorer can show Scout's share of the account.
 
-**Stack:** Python 3.13 on Lambda · DynamoDB · Claude on Amazon Bedrock · seats.aero API · Firecrawl · Cognito · API Gateway (HTTP API) · S3 and CloudFront · SES · EventBridge · AWS Budgets · AWS CDK (Python) · React and Vite (TypeScript) · pytest, moto and Vitest
+**Stack:** Python 3.13 on Lambda · DynamoDB · Claude on Amazon Bedrock · seats.aero API · Firecrawl · API Gateway (HTTP API) · SES · EventBridge · AWS Budgets · AWS CDK (Python) · pytest and moto
 
-**What's next:** Scout's screens are moving into [Travel Tabby](https://github.com/g-dominguez/travel-tabby) as a tab for the Conductor, with Travel Tabby's sign-in, while the agent and its data stay in this stack ([ADR 0005](docs/adr/0005-a-tab-inside-travel-tabby.md)).
+**The screens live in Travel Tabby.** The chat and Proposals are a tab in [Travel Tabby](https://github.com/g-dominguez/travel-tabby) that only an allow-listed Conductor sees, with Travel Tabby's sign-in. The agent and its data stay in this stack ([ADR 0005](docs/adr/0005-a-tab-inside-travel-tabby.md)).
 
 ## Testing
 
-- **656 tests, no network.** `pytest-socket` fails any test that opens a socket, so tests never call seats.aero, Firecrawl, Bedrock or SES, and never send email. DynamoDB storage is tested against moto.
+- **663 tests, no network.** `pytest-socket` fails any test that opens a socket, so tests never call seats.aero, Firecrawl, Bedrock or SES, and never send email. DynamoDB storage is tested against moto.
 - **Rules built test-first:** Brief validation, building and ranking Proposals, dropping Proposals beaten on both points and cash, repeat alerts, and the call budget.
 - **The model is faked** in ordinary tests. The search-picks eval replays recorded, made-up model replies over several simulated days and checks the picks cover the routes and dates they should, within the budget.
 - **Infrastructure:** CDK assertion tests check the synthesized template (roles, schedules, the spend cap, the chat's authorizer).
@@ -73,20 +72,17 @@ You need [uv](https://docs.astral.sh/uv/) and Node.js.
 
 ```sh
 uv sync                     # Python dependencies, including the CDK
-uv run pytest               # all Python tests
-npm --prefix web ci         # the chat page's dependencies
-npm --prefix web test       # its tests
+uv run pytest               # all tests
 ```
 
 ```
 src/travel_scout/   the Engine, Brief and Proposal rules, chat, and the seats.aero, Firecrawl, Bedrock and AWS adapters
 infra/              the AWS CDK app: the stack, the chat, the spend cap
-web/                the React chat page
 tests/              pytest tests and made-up fixtures
 docs/               deploy guide, design decisions (adr/), example Brief and Transfer Partner files
 ```
 
-Deploying your own copy (secrets, the Planner's login, email and the spend cap): see [docs/deploy.md](docs/deploy.md). You'd need your own seats.aero Pro and Firecrawl keys.
+Deploying your own copy (secrets, the Planner allow-list, email and the spend cap): see [docs/deploy.md](docs/deploy.md). You'd need your own seats.aero Pro and Firecrawl keys.
 
 ## Design docs
 
