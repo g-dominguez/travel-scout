@@ -109,13 +109,13 @@ def test_when_the_allowance_runs_out_the_rest_wait_and_the_thread_says_how_many(
     world = World()
     brief_id = world.running(cash_brief())
     # Earlier cash use today (such as city lookups) leaves room for 4 searches.
-    world.credits.add(FIRST_DAY.date(), CASH, 130)
+    world.credits.add(FIRST_DAY.date(), CASH, 380)
 
     world.run_until(FIRST_DAY + timedelta(days=1))
 
     assert len(world.fares.searches) == 4
     assert world.notes(brief_id) == [
-        "Today's cash allowance of 150 credits is used up, so 2 of this "
+        "Today's cash allowance of 400 credits is used up, so 2 of this "
         "Brief's searches wait until tomorrow (UTC)."
     ]
 
@@ -259,7 +259,7 @@ def job(monkeypatch):
 def test_the_job_summary_says_how_many_cash_searches_wait_for_the_allowance(job):
     world = World()
     brief_id = world.running(cash_brief())
-    world.credits.add(FIRST_DAY.date(), CASH, 130)
+    world.credits.add(FIRST_DAY.date(), CASH, 380)
     world.run_until(FIRST_DAY + timedelta(hours=23))
 
     summary = job(world)
@@ -268,7 +268,7 @@ def test_the_job_summary_says_how_many_cash_searches_wait_for_the_allowance(job)
         "cash_tries_today": 4,
         "cash_failed_today": 0,
         "cash_waiting_for_allowance": 2,
-        "cash_credits_today": 150,
+        "cash_credits_today": 400,
         "no_cash_answer_yesterday": False,
     }
     assert summary["credits"] == {"positioning": 0, "cash": 0}
