@@ -13,6 +13,8 @@ Each Lambda runs one at a time (reserved concurrency 1), so two runs can't spend
 
 The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served by CloudFront from a private S3 bucket, a Cognito login for the one Planner, and the chat API (API Gateway HTTP API with a JWT authorizer, and one Lambda, `travel_scout.chat_api.handler`, that reads the table, calls Bedrock, and reads the seats.aero key to recheck an opened Proposal's seats). The Planner writes and approves Briefs there; the admin command line below still works for the Transfer Partner list and for checking a Brief.
 
+Since issue #78 (ADR 0005) the chat API trusts Travel Tabby's prod user pool, not Scout's own: the Planner signs in through Travel Tabby and reaches Scout from its Scout tab. Scout's own pool and page are still deployed until that tab works, but the API no longer accepts their sign-in. See [Sign in through Travel Tabby](#sign-in-through-travel-tabby).
+
 ## Prerequisites
 
 1. **AWS credentials** for the target account in your shell (`aws login`, or SSO). Check with `aws sts get-caller-identity`.
@@ -21,7 +23,9 @@ The chat (issue #14, `infra/chat.py`) is in the stack too: a React page served b
 4. **Lambda concurrency.** The stack reserves 3 concurrent executions (4 with the Alerts job), and Lambda keeps at least 10 unreserved. Check that `aws lambda get-account-settings` shows `ConcurrentExecutions` of at least 14. New accounts sometimes have 10; request an increase in Service Quotas if so.
 5. **Tools:** `uv` and Node.js (for `npx aws-cdk@2` and the chat page). No global CDK install is needed.
 6. **The chat page, built**, before every `synth`, `diff` or `deploy`: `npm --prefix web ci && npm --prefix web run build`. Synth stops with a message if `web/dist` is missing.
-7. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
+7. **Travel Tabby's prod stage, deployed first, in the same Region.** It writes `/travel-tabby/prod/user-pool-id` and `/travel-tabby/prod/web-client-id` to SSM; the stack reads them when it deploys, and the deploy fails if either is missing.
+8. **The Planner allow-list** in SSM, `/travel-scout/planner-emails` (see [Sign in through Travel Tabby](#sign-in-through-travel-tabby)). The deploy fails without it.
+9. **CDK bootstrap**, once per account and Region: `npx aws-cdk@2 bootstrap aws://ACCOUNT/REGION`. This creates resources, so it needs the same approval as a deploy.
 
 ## Secrets the stack expects
 
@@ -82,7 +86,41 @@ If turning the rules on fails at approval, the Brief is still approved, the thre
 
 The deploy also writes `config.json` next to the page with the API URL, login URL and app client ID, so the page needs no other configuration. CloudFront can take a few minutes to serve a new deploy everywhere.
 
-## Create the Planner's login
+## Sign in through Travel Tabby
+
+The chat API's JWT authorizer accepts ID tokens from Travel Tabby's prod pool for its web client, read from the two `/travel-tabby/prod/` SSM parameters at deploy time (never the demo's). Travel Tabby's pool holds every Traveler, so the chat Lambda also checks the token's email: it must be verified and on Scout's own Planner allow-list, or the API answers 403. The list is separate from Travel Tabby's Conductor allow-list.
+
+Make the list once, comma-separated, before the first deploy that needs it:
+
+```sh
+aws ssm put-parameter --type String --name /travel-scout/planner-emails \
+  --value 'planner@example.com' --region us-east-1
+```
+
+The deploy copies it into the chat Lambda's settings, so a change to the list takes effect at the next deploy. ADR 0001 still holds: before adding anyone but the Planner, check seats.aero's terms for a Pro key.
+
+The API allows calls from `https://travel-tabby.com` (and `devUrl`, if set). The token it receives also works on Travel Tabby's API, so the chat Lambda never logs or stores the `Authorization` header and never passes it to the model.
+
+### Move existing threads and Briefs to the new owner ID
+
+A thread's and a Brief's owner ID is the token's `sub`, and the Planner's `sub` in Travel Tabby's pool differs from the one in Scout's old pool, so after the switch the chat would show no threads. Move them once, right after the deploy that switches the sign-in, with your own credentials:
+
+```sh
+# The old ID: the Planner's sub in Scout's old pool (UserPoolId output).
+aws cognito-idp list-users --user-pool-id <UserPoolId> --query 'Users[].Attributes[?Name==`sub`].Value'
+# The new ID: the Planner's sub in Travel Tabby's prod pool.
+aws cognito-idp list-users --user-pool-id "$(aws ssm get-parameter --name /travel-tabby/prod/user-pool-id --query Parameter.Value --output text)" \
+  --filter 'email = "planner@example.com"' --query 'Users[].Attributes[?Name==`sub`].Value'
+
+uv run python -m travel_scout.admin --table <TableName> rekey-owner OLD_ID NEW_ID          # dry run: counts only
+uv run python -m travel_scout.admin --table <TableName> rekey-owner OLD_ID NEW_ID --write  # moves them
+```
+
+It moves every thread, Brief and Cash Brief (every version) with the old ID and leaves any other owner's alone. It prints counts only. Running it again moves nothing. Each record is read and written whole, so run it when no job is writing, not in the minutes after an approval or a Booked or Stop.
+
+## Create the Planner's login (Scout's old pool)
+
+Scout's own pool no longer reaches the chat API (see above); this stays until the pool is removed.
 
 There is no sign-up page: the user pool only takes users made by an administrator. Make the one user from the CLI with your own credentials, using the `UserPoolId` output and the Planner's email:
 

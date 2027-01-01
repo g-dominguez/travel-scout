@@ -1,6 +1,12 @@
 """The chat API: API Gateway HTTP API (payload format 2.0) in front of one
-Lambda that calls the Engine. API Gateway's JWT authorizer has already checked
-the Cognito access token; the token's `sub` is the Planner's owner ID.
+Lambda that calls the Engine. The Planner signs in through Travel Tabby (ADR
+0005): API Gateway's JWT authorizer has already checked the Cognito ID token
+from Travel Tabby's prod pool and web client. The Lambda checks the issuer and
+client again and lets in only a verified email on Scout's Planner allow-list;
+the token's `sub` is the Planner's owner ID.
+
+The token also works on Travel Tabby's API, so it's never logged or stored
+and never reaches the model: only the claims API Gateway passes on are read.
 
 Routes (one thread per Brief; the thread's ID is the Brief's ID):
 
@@ -24,6 +30,8 @@ just redraws it. Messages are never logged: they name real Travelers.
 import base64
 import json
 import logging
+import os
+from dataclasses import dataclass
 
 from travel_scout.chat import ThreadView
 from travel_scout.codec import encode
@@ -32,8 +40,25 @@ from travel_scout.engine import Engine
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+ISSUER_VARIABLE = "TRAVEL_SCOUT_TOKEN_ISSUER"
+CLIENT_ID_VARIABLE = "TRAVEL_SCOUT_TOKEN_CLIENT_ID"
+PLANNER_EMAILS_VARIABLE = "TRAVEL_SCOUT_PLANNER_EMAILS"
+"""The sign-in settings the stack gives the Lambda: Travel Tabby's pool and
+web client, and Scout's own Planner allow-list (comma-separated)."""
+
 MAX_TEXT = 4_000
 """Longest message accepted, so one message can't make a costly model call."""
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """Who may call: tokens from Travel Tabby's prod pool (`issuer`) for its
+    web client (`client_id`), with a verified email on `planner_emails`
+    (lowercased). An empty allow-list lets nobody in."""
+
+    issuer: str
+    client_id: str
+    planner_emails: frozenset[str]
 
 
 class _Refused(Exception):
@@ -46,14 +71,24 @@ def handler(event, context) -> dict:
     """The Lambda entry point."""
     from travel_scout.handlers import engine  # one Engine per warm Lambda
 
-    response = handle(event, engine())
+    response = handle(event, engine(), sign_in_from(os.environ))
     logger.info("%s -> %s", event.get("routeKey"), response["statusCode"])
     return response
 
 
-def handle(event: dict, engine: Engine) -> dict:
+def sign_in_from(environ) -> SignIn:
+    """The sign-in settings. A missing one matches no token and no email."""
+    emails = environ.get(PLANNER_EMAILS_VARIABLE, "").split(",")
+    return SignIn(
+        issuer=environ.get(ISSUER_VARIABLE, ""),
+        client_id=environ.get(CLIENT_ID_VARIABLE, ""),
+        planner_emails=frozenset(e.strip().lower() for e in emails if e.strip()),
+    )
+
+
+def handle(event: dict, engine: Engine, sign_in: SignIn) -> dict:
     try:
-        owner_id = _owner(event)
+        owner_id = _owner(event, sign_in)
         route = event.get("routeKey", "")
         brief_id = (event.get("pathParameters") or {}).get("briefId", "")
         if route == "GET /briefs":
@@ -96,13 +131,26 @@ def handle(event: dict, engine: Engine) -> dict:
         return _response(refused.status, {"message": str(refused)})
 
 
-def _owner(event: dict) -> str:
+def _owner(event: dict, sign_in: SignIn) -> str:
+    """The signed-in Planner's owner ID: the token's `sub`, once its email is
+    on the allow-list."""
     claims = (
         event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
     )
     owner_id = claims.get("sub")
-    if not owner_id:
+    client = claims.get("aud") or claims.get("client_id")
+    if (
+        not owner_id
+        or not sign_in.issuer
+        or claims.get("iss") != sign_in.issuer
+        or client != sign_in.client_id
+    ):
         raise _Refused(401, "Not signed in")
+    email = str(claims.get("email") or "").strip().lower()
+    # API Gateway passes every claim as a string, so the boolean arrives as "true".
+    verified = str(claims.get("email_verified")).lower() == "true"
+    if not (email and verified and email in sign_in.planner_emails):
+        raise _Refused(403, "This sign-in can't use Travel Scout")
     return owner_id
 
 
