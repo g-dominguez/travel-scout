@@ -294,7 +294,7 @@ def test_the_question_is_emailed_once_with_a_link_to_it_in_the_thread():
     assert email.to == PLANNER
     assert email.subject == "Travel Scout question: BOS to HND"
     assert "May I go up to 95,000?" in email.body
-    assert f"{APP}/#stretch-1" in email.body
+    assert f"{APP}/?scout={world.thread_id}#stretch-1" in email.body
 
     assert world.engine.send_alerts() == {world.thread_id: 0}
 

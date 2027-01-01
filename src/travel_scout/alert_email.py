@@ -5,6 +5,7 @@ card points are each Booking Group's for the whole trip, as each group pays
 from its own cards. The picks come first."""
 
 from collections.abc import Sequence
+from datetime import date
 from urllib.parse import urlencode
 
 from travel_scout.brief import Cabin
@@ -104,7 +105,7 @@ def _picks(picks: PicksView, thread_link: str) -> list[str]:
         return []
     cards = []
     for pick in picks.picks:
-        link = f"{thread_link}?{urlencode({'day': pick.day.isoformat(), 'hub': pick.hub})}"
+        link = _tab_link(pick.day, pick.hub, thread_link)
         rows = [
             f"{pick.route} · {pick.dates}",
             pick.price,
@@ -195,7 +196,7 @@ def _hub(day: DayView, hub: HubView, thread_link: str, leave_out: set[str]) -> s
     if rest:
         parts.append(
             f"   +{len(rest)} more in {hub.city}{_hidden(rest)}:\n"
-            f"   {_tab_link(day, hub, thread_link)}"
+            f"   {_tab_link(day.day, hub.city, thread_link)}"
         )
     return "\n\n".join(parts)
 
@@ -230,9 +231,11 @@ def _hidden(lines: Sequence[LineView]) -> str:
     return f" ({_count(changes)})" if changes else ""
 
 
-def _tab_link(day: DayView, hub: HubView, thread_link: str) -> str:
-    """The Proposals tab with this day chosen and this hub open."""
-    return f"{thread_link}?{urlencode({'day': day.day.isoformat(), 'hub': hub.city})}"
+def _tab_link(day: date, hub: str, thread_link: str) -> str:
+    """The Proposals tab with this day chosen and this hub open. The thread
+    link already carries the Brief in its query (?scout=…), so these join it."""
+    joiner = "&" if "?" in thread_link else "?"
+    return f"{thread_link}{joiner}{urlencode({'day': day.isoformat(), 'hub': hub})}"
 
 
 def _line(line: LineView, leave_out: set[str]) -> str:

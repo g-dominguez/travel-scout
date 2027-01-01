@@ -21,7 +21,7 @@ from briefs import europe_brief
 
 PE, Y = Cabin.PREMIUM_ECONOMY, Cabin.ECONOMY
 PLANNER = "planner@example.com"
-THREAD = "https://travel-scout.example/briefs/brief-1"
+THREAD = "https://travel-scout.example/?scout=brief-1"
 RULE = "━" * 20  # above and below each day heading
 MONDAY = datetime(2027, 2, 1, 12, tzinfo=UTC)
 
@@ -297,7 +297,7 @@ def test_a_hub_shows_its_top_3_lines_and_links_the_rest_to_the_tab():
     assert "XX400" not in email.body
     assert "XX500" not in email.body
     assert (
-        f"   +2 more in Paris (2 new):\n   {THREAD}?day=2027-07-18&hub=Paris" in email.body
+        f"   +2 more in Paris (2 new):\n   {THREAD}&day=2027-07-18&hub=Paris" in email.body
     )
 
 
@@ -313,7 +313,7 @@ def test_the_more_link_says_nothing_new_when_only_the_top_3_changed():
 
     [email] = second.emails
     assert "XX100 to LAX  ★ NEW\n" in email.body
-    assert f"   +1 more in Paris:\n   {THREAD}?day=2027-07-18&hub=Paris" in email.body
+    assert f"   +1 more in Paris:\n   {THREAD}&day=2027-07-18&hub=Paris" in email.body
 
 
 def test_a_hub_header_says_how_to_get_there_from_nice_and_the_cost_per_person():
@@ -399,7 +399,7 @@ def test_the_weekly_summary_is_grouped_like_the_alert_but_without_change_labels(
         "5 Proposals alerted this week.",
         "SAT, JUL 17", "▸ NICE", "10:00  XX900 to LAX\n",
         "SUN, JUL 18", "▸ PARIS", "XX100", "XX200", "XX300",
-        f"   +1 more in Paris:\n   {THREAD}?day=2027-07-18&hub=Paris",
+        f"   +1 more in Paris:\n   {THREAD}&day=2027-07-18&hub=Paris",
         THREAD,
     )
     assert "XX400" not in summary.body
@@ -604,7 +604,7 @@ def test_the_alert_shows_the_two_picks_and_the_trade_between_them_before_what_ch
         "   Ana & Ben · Aeroplan: Chase 56,300 · Amex 70,375\n"
         "   Cleo & Dev · Aeroplan: Capital One 93,834\n"
         "   Eli & Fay · Aeroplan: Amex 37,500\n"
-        f"   {THREAD}?day=2027-07-18&hub=Paris\n"
+        f"   {THREAD}&day=2027-07-18&hub=Paris\n"
         "\n"
         "↕ Least cash: 49,033 more points, saves $600\n"
         "\n"
@@ -615,7 +615,7 @@ def test_the_alert_shows_the_two_picks_and_the_trade_between_them_before_what_ch
         "   Ana & Ben · Aeroplan: Chase 70,000 · Amex 87,500\n"
         "   Cleo & Dev · Aeroplan: Capital One 116,667\n"
         "   Eli & Fay · Aeroplan: Amex 50,000\n"
-        f"   {THREAD}?day=2027-07-18&hub=Nice\n"
+        f"   {THREAD}&day=2027-07-18&hub=Nice\n"
         "\n"
         "WHAT CHANGED\n"
     ) in email.body

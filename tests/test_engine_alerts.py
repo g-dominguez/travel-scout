@@ -79,9 +79,8 @@ class Setup:
         return self.mailer.sent[before:]
 
 
-def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_the_app():
-    """Travel Tabby has no address per Brief yet (#84), so the link opens the
-    app's home page, where the Planner taps Scout."""
+def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_the_brief():
+    """The link opens the Brief in Travel Tabby's Scout tab (#84)."""
     setup = Setup()
 
     [email] = setup.a_round()
@@ -89,7 +88,7 @@ def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_the_app():
     assert email.to == PLANNER
     assert email.subject.startswith("Travel Scout: 1 change, BOS to HND, ")
     assert "XX200" in email.body
-    assert email.body.rstrip().endswith(f"{APP}/")
+    assert email.body.rstrip().endswith(f"{APP}/?scout={setup.brief_id}")
     assert "/briefs/" not in email.body
 
 
