@@ -152,7 +152,7 @@ def test_the_model_is_asked_once_a_day_for_each_running_brief():
 def test_a_brief_that_has_ended_gets_no_picks():
     setup = Setup()
     brief_id = setup.running(solo_brief())
-    setup.engine.stop(brief_id)
+    setup.engine.booked(brief_id)
 
     setup.engine.pick_searches()
 

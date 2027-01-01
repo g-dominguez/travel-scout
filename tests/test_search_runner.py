@@ -197,10 +197,10 @@ def test_one_briefs_failed_call_does_not_stop_the_others():
     "end, reason",
     [
         (Engine.booked, EndReason.BOOKED),
-        (Engine.stop, EndReason.STOPPED),
+        (Engine.pause, None),  # paused, not ended
     ],
 )
-def test_ending_a_brief_stops_its_searches_and_returns_its_share(end, reason):
+def test_ending_or_pausing_a_brief_stops_its_searches_and_returns_its_share(end, reason):
     setup = Setup()
     solo = setup.running(solo_brief())
     europe = setup.running(europe_brief())

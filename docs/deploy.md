@@ -73,7 +73,7 @@ The deploy prints these outputs; keep them for the steps below:
 
 ### The busy jobs turn themselves on and off
 
-RunSearches, BuildProposals and SendAlerts (the "busy" rules) only run while a Brief is running. Approving a Brief, in the chat or with the admin command line, turns their rules on. The PickSearchesDaily run at 00:05 UTC first ends Briefs past "arrive by", then turns the busy rules off if no Brief is running, or on if one is; its log says which. Ending a Brief (Booked, Stop, "arrive by" passed) turns nothing off by itself: the next 00:05 check does. PickSearchesDaily is never turned off.
+RunSearches, BuildProposals and SendAlerts (the "busy" rules) only run while a Brief is running. Approving a Brief, in the chat or with the admin command line, turns their rules on. The PickSearchesDaily run at 00:05 UTC first ends Briefs past "arrive by", then turns the busy rules off if no Brief is running, or on if one is; its log says which. Ending or pausing a Brief (Booked, Pause, "arrive by" passed) turns nothing off by itself; resuming one turns them on, like approving: the next 00:05 check does. PickSearchesDaily is never turned off.
 
 A deploy that changes one of the busy rules resets it to ENABLED. That's expected and harmless: with no Brief running, the jobs find nothing to do, and the next 00:05 check turns the rule off again.
 
@@ -107,7 +107,7 @@ uv run python -m travel_scout.admin --table <TableName> rekey-owner OLD_ID NEW_I
 uv run python -m travel_scout.admin --table <TableName> rekey-owner OLD_ID NEW_ID --write  # moves them
 ```
 
-It moves every thread, Brief and Cash Brief (every version) with the old ID and leaves any other owner's alone. It prints counts only. Running it again moves nothing. Each record is read and written whole, so run it when no job is writing, not in the minutes after an approval or a Booked or Stop.
+It moves every thread, Brief and Cash Brief (every version) with the old ID and leaves any other owner's alone. It prints counts only. Running it again moves nothing. Each record is read and written whole, so run it when no job is writing, not in the minutes after an approval, a Booked, a Pause or a Resume.
 
 ### Remove Scout's old pool (once, after the issue #80 deploy)
 
@@ -124,13 +124,15 @@ Open the Scout tab in Travel Tabby on a phone or a laptop, describe the trip and
 
 Each message makes up to two Bedrock calls (reading values, then phrasing questions). API Gateway allows 30 seconds per request; if the model is slow the tab shows an error and the message can be sent again. Message text is never logged.
 
-### Proposals, Stretch questions, Booked and Stop
+### Proposals, Stretch questions, Booked, Pause and Resume
 
 A running Brief's thread lists its current Proposals, best first, with every detail: flights, each Booking Group's cabin, program, points per seat and transfer, labels, cash lines, seats left, booking links and the "copy for the group" text (Positioning included), with a Copy button.
 
 - **Opening a Proposal** rechecks its seats with one seats.aero call for that route and day, counted against the Brief's share and recorded in the search record like any search. It doesn't when the share is used up, the Brief has ended, or the same recheck ran in the last 10 minutes; the Proposal then shows the seats last seen and says why. A failed call says so too.
 - **Stretch questions.** When a build of Proposals leaves a Brief with none, and some found flight would make one if a single cabin's Points Limit bent past its Stretch, Travel Scout asks in the thread to go up to the fewest points per seat that would do it. The alerts job emails the question with a link (`{appUrl}/?scout=<briefId>#stretch-<n>`), once. Searching carries on within the current limits meanwhile. Only one question waits at a time. **Yes** runs a new version at once with that cabin's Stretch raised (Proposals past the Points Limit are labeled stretched); **No** changes nothing, and that cabin isn't asked about again at that many points or more. The Cash Limit only flags and "arrive by" isn't searched past, so only Points Limits are asked about. Briefs added with the admin command have no thread and are never asked.
-- **Booked** and **Stop** end the Brief: no more searches, Proposals or alerts.
+- **Booked** ends the Brief for good: no more searches, Proposals or alerts.
+- **Pause** (`POST /briefs/{briefId}/pause`, or `/stop`, its old name, until Travel Tabby switches its button) turns the Brief off until it is resumed: no searches, Proposals, alerts, summaries or Stretch question emails, and no share of the daily calls or the cash allowance. The chat stays open, but Stretch questions wait for a Resume. "Arrive by" passing still ends a paused Brief at the 00:05 check.
+- **Resume** (`POST /briefs/{briefId}/resume`), or approving a new version while paused, turns it back on and the busy jobs with it. It's refused, with the reason in the thread, once "arrive by" has passed or when a Cash Brief's searches don't fit the daily cash allowance. The next weekly summary is a week after the resume. Briefs stopped before #87 are paused and can be resumed.
 
 The schedules start as soon as the deploy finishes. With no running Brief, every run does nothing and makes no outside calls.
 
@@ -175,7 +177,7 @@ uv run python -m travel_scout.admin --table $TABLE keep-transfer-partners ~/trav
 uv run python -m travel_scout.admin --table $TABLE add-brief ~/travel-scout/brief.json
 ```
 
-`add-brief` stores the Brief as version 1 and approves it, printing its ID, or lists the reasons it can't be approved. It turns the busy jobs on using the stack's `BusyRules` output (`--stack`, default `TravelScout`), so your credentials need `cloudformation:DescribeStacks` and `events:EnableRule`; if that fails, it says searches start after the next daily check at 00:05 UTC. From then on the scheduled searches spend its share of the 600 daily seats.aero calls. To stop it: `... stop BRIEF_ID`.
+`add-brief` stores the Brief as version 1 and approves it, printing its ID, or lists the reasons it can't be approved. It turns the busy jobs on using the stack's `BusyRules` output (`--stack`, default `TravelScout`), so your credentials need `cloudformation:DescribeStacks` and `events:EnableRule`; if that fails, it says searches start after the next daily check at 00:05 UTC. From then on the scheduled searches spend its share of the 600 daily seats.aero calls. To pause it: `... pause BRIEF_ID`; to turn it back on: `... resume BRIEF_ID` (turns the busy jobs on, like `add-brief`).
 
 ## Check one run: search picks, then searches, then Proposals
 
@@ -272,5 +274,5 @@ To check the scheduled path too, invoke it with `--payload '{}'`: the result lis
 
 ## Pausing and removing
 
-- Pause the schedules without deleting anything: stop the Briefs (in the chat or with the admin command line); the 00:05 UTC check then turns the busy rules off. Disabling a rule by hand in the console works too, but approving a Brief or the 00:05 check turns the busy rules back on while a Brief is running.
+- Pause the schedules without deleting anything: pause the Briefs (in the chat or with the admin command line); the 00:05 UTC check then turns the busy rules off. Disabling a rule by hand in the console works too, but approving a Brief or the 00:05 check turns the busy rules back on while a Brief is running.
 - `npx aws-cdk@2 destroy TravelScout` removes the Lambdas, rules, roles, the SES sender identity (when the stack created it) and the chat API. The table is kept (its removal policy is Retain), and so are the secrets, which the stack never owned.

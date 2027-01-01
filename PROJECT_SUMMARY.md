@@ -38,7 +38,7 @@ Written through a chat thread: the Planner's prompt, then follow-up questions on
 - One-way only.
 - Booking Groups and Acceptable Cabins never bend. The Points Limit is strict, and so is "arrive by", apart from any Stretch. The Cash Limit is soft: going over flags a Proposal instead of dropping it.
 - Inside a Stretch the agent goes ahead and labels the result "stretched". Past it, the agent asks in the thread, emails a link, and keeps searching within the current limits while it waits.
-- A Brief ends when the Planner taps Booked or Stop, or by itself once "arrive by" has passed.
+- A Brief ends when the Planner taps Booked, or by itself once "arrive by" has passed. Pause turns it off until the Planner resumes it (#87).
 - Several Briefs can run at once and split the daily call budget evenly. Each thread shows its share.
 
 ## How it works

@@ -349,19 +349,21 @@ class InvalidBrief(Exception):
 
 
 class EndReason(Enum):
+    """Why a Brief ended for good. Pausing isn't an end (#87)."""
+
     BOOKED = "booked"
-    STOPPED = "stopped"
     ARRIVE_BY_PASSED = '"arrive by" passed'
 
 
 class BriefHistory:
     """Every version of one Brief. Only an approved version ever runs, and
-    none runs once the Brief has ended."""
+    none runs while the Brief is paused or once it has ended."""
 
     def __init__(self, first_draft: Brief) -> None:
         self._versions = [first_draft]
         self._approved: int | None = None
         self._ended_because: EndReason | None = None
+        self._paused = False
 
     @classmethod
     def restore(
@@ -369,6 +371,7 @@ class BriefHistory:
         versions: tuple[Brief, ...],
         approved_version: int | None,
         ended_because: "EndReason | None",
+        paused: bool = False,
     ) -> "BriefHistory":
         """A history as it was stored. Storage adapters use this; nothing is
         checked again."""
@@ -376,6 +379,7 @@ class BriefHistory:
         history._versions = list(versions)
         history._approved = approved_version
         history._ended_because = ended_because
+        history._paused = paused
         return history
 
     @property
@@ -393,11 +397,27 @@ class BriefHistory:
         """Why the Brief ended, or None while it hasn't."""
         return self._ended_because
 
+    @property
+    def paused(self) -> bool:
+        """Whether the Planner paused the Brief. A paused Brief doesn't run
+        until resumed, but it hasn't ended."""
+        return self._paused
+
     def end(self, reason: EndReason) -> None:
-        """End the Brief for good. Ending one that has already ended keeps the
-        first reason."""
+        """End the Brief for good, paused or not. Ending one that has already
+        ended keeps the first reason."""
         if self._ended_because is None:
             self._ended_because = reason
+            self._paused = False
+
+    def pause(self) -> None:
+        """Turn the Brief off until it is resumed. An ended Brief stays ended."""
+        if self._ended_because is None:
+            self._paused = True
+
+    def resume(self) -> None:
+        """Turn a paused Brief back on."""
+        self._paused = False
 
     def revise(self, changed: Brief) -> int:
         """Add a changed Brief as a new version. It runs only once approved."""
@@ -414,8 +434,8 @@ class BriefHistory:
         self._approved = version
 
     def runnable(self) -> Brief | None:
-        """The most recently approved version, or None if none is approved yet
-        or the Brief has ended."""
-        if self._approved is None or self._ended_because is not None:
+        """The most recently approved version, or None if none is approved
+        yet, the Brief is paused or it has ended."""
+        if self._approved is None or self._ended_because is not None or self._paused:
             return None
         return self._versions[self._approved - 1]

@@ -135,7 +135,7 @@ def test_a_cash_brief_gets_its_weekly_summary():
 def test_an_ended_cash_brief_gets_no_alerts():
     world = World()
     history = world.storage.brief(world.brief_id)
-    history.end(EndReason.STOPPED)
+    history.end(EndReason.BOOKED)
     world.storage.save_brief(world.brief_id, history)
     world.seen(3_000)
     assert world.alerts() == []
