@@ -245,11 +245,32 @@ def test_the_page_signs_in_with_the_code_grant_and_pkce_on_a_public_client(templ
     assert client["EnableTokenRevocation"] is True
 
 
-def test_every_chat_route_needs_a_signed_in_planners_access_token(template):
+def ssm_parameter_ref(template: Template, name: str) -> dict:
+    """A Ref to the template parameter CloudFormation fills from the SSM
+    parameter `name` at deploy time."""
+    [logical_id] = [
+        key
+        for key, p in template.to_json()["Parameters"].items()
+        if p.get("Type") == "AWS::SSM::Parameter::Value<String>" and p.get("Default") == name
+    ]
+    return {"Ref": logical_id}
+
+
+def test_every_chat_route_needs_a_travel_tabby_prod_sign_in(template):
+    """ADR 0005: the chat API trusts Travel Tabby's prod pool and web client,
+    read from the SSM parameters Travel Tabby's prod stage writes. Its web app
+    sends ID tokens, so no scope is required."""
     authorizer = only(template, "AWS::ApiGatewayV2::Authorizer")
     assert authorizer["AuthorizerType"] == "JWT"
     assert authorizer["IdentitySource"] == ["$request.header.Authorization"]
-    assert "cognito-idp" in json.dumps(authorizer["JwtConfiguration"]["Issuer"])
+    jwt = authorizer["JwtConfiguration"]
+    pool = ssm_parameter_ref(template, "/travel-tabby/prod/user-pool-id")
+    client = ssm_parameter_ref(template, "/travel-tabby/prod/web-client-id")
+    assert jwt["Audience"] == [client]
+    issuer = json.dumps(jwt["Issuer"])
+    assert "https://cognito-idp." in issuer
+    assert json.dumps(pool) in issuer
+    assert "demo" not in json.dumps(template.to_json()["Parameters"])
     routes = template.find_resources("AWS::ApiGatewayV2::Route")
     assert sorted(r["Properties"]["RouteKey"] for r in routes.values()) == [
         "GET /briefs",
@@ -264,17 +285,35 @@ def test_every_chat_route_needs_a_signed_in_planners_access_token(template):
     ]
     for route in routes.values():
         assert route["Properties"]["AuthorizationType"] == "JWT"
-        assert route["Properties"]["AuthorizationScopes"] == ["openid"]
+        assert "AuthorizationScopes" not in route["Properties"]
 
 
-def test_the_chat_api_is_throttled_and_logged_and_answers_only_the_page(template):
+def test_the_chat_lambda_checks_the_same_pool_and_scouts_own_allow_list(template):
+    functions = template.find_resources("AWS::Lambda::Function")
+    [chat_fn] = [
+        f for f in functions.values()
+        if f["Properties"].get("Handler") == "travel_scout.chat_api.handler"
+    ]
+    variables = chat_fn["Properties"]["Environment"]["Variables"]
+    authorizer = only(template, "AWS::ApiGatewayV2::Authorizer")["JwtConfiguration"]
+    assert variables["TRAVEL_SCOUT_TOKEN_ISSUER"] == authorizer["Issuer"]
+    assert [variables["TRAVEL_SCOUT_TOKEN_CLIENT_ID"]] == authorizer["Audience"]
+    # Scout's own list, kept outside the repo, read when the stack deploys.
+    assert variables["TRAVEL_SCOUT_PLANNER_EMAILS"] == (
+        "{{resolve:ssm:/travel-scout/planner-emails}}"
+    )
+    assert "conductor" not in json.dumps(variables).lower()
+
+
+def test_the_chat_api_is_throttled_and_logged_and_answers_travel_tabby(template):
     stage = only(template, "AWS::ApiGatewayV2::Stage")
     assert stage["StageName"] == "$default"
     assert stage["DefaultRouteSettings"]["ThrottlingRateLimit"] == 5
     assert "requestId" in stage["AccessLogSettings"]["Format"]
+    assert "authorization" not in stage["AccessLogSettings"]["Format"].lower()
     cors = only(template, "AWS::ApiGatewayV2::Api")["CorsConfiguration"]
-    [origin] = cors["AllowOrigins"]
-    assert "DomainName" in json.dumps(origin)
+    assert cors["AllowOrigins"] == ["https://travel-tabby.com"]
+    assert set(cors["AllowHeaders"]) == {"authorization", "content-type"}
 
 
 def test_the_chat_lambda_reads_the_table_the_model_and_the_two_secrets_it_needs(template):

@@ -12,6 +12,11 @@ still approved and the daily check at 00:05 UTC turns the jobs on.
     uv run python -m travel_scout.admin --table TABLE add-brief FILE
     uv run python -m travel_scout.admin --table TABLE show BRIEF_ID
     uv run python -m travel_scout.admin --table TABLE stop BRIEF_ID
+    uv run python -m travel_scout.admin --table TABLE rekey-owner OLD_ID NEW_ID [--write]
+
+`rekey-owner` moves every thread, Brief and Cash Brief (all versions) from
+one owner ID to another, once, for the move to Travel Tabby's sign-in (issue
+#79). Without --write it only counts what it would move.
 
 FILE is JSON in the shape `travel_scout.codec` writes; see docs/examples/.
 """
@@ -21,7 +26,9 @@ import json
 import sys
 from datetime import UTC, datetime
 
-from travel_scout.brief import Brief, InvalidBrief
+from dataclasses import replace
+
+from travel_scout.brief import Brief, BriefHistory, CashBrief, InvalidBrief
 from travel_scout.codec import decode
 from travel_scout.dynamodb import DynamoDbStorage
 from travel_scout.engine import Engine
@@ -91,10 +98,16 @@ def run(argv: list[str], storage=None, out=sys.stdout, schedules=None) -> int:
     commands.add_parser("add-brief").add_argument("file")
     commands.add_parser("show").add_argument("brief_id")
     commands.add_parser("stop").add_argument("brief_id")
+    rekey = commands.add_parser("rekey-owner")
+    rekey.add_argument("old_owner_id")
+    rekey.add_argument("new_owner_id")
+    rekey.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
 
     if storage is None:
         storage = DynamoDbStorage(table_name=args.table)
+    if args.command == "rekey-owner":
+        return _rekey_owner(storage, args.old_owner_id, args.new_owner_id, args.write, out)
         if schedules is None and args.command == "add-brief":
             schedules = EventBridgeSchedules(busy_rules_from_stack(args.stack))
     engine = engine_on(storage, schedules)
@@ -123,6 +136,52 @@ def run(argv: list[str], storage=None, out=sys.stdout, schedules=None) -> int:
         engine.stop(args.brief_id)
         print(f"Brief {args.brief_id} stopped.", file=out)
     return 0
+
+
+def _rekey_owner(storage, old: str, new: str, write: bool, out) -> int:
+    """Move every thread and Brief owned by `old` to `new`. Prints counts
+    only: neither ID nor any content."""
+    if not old.strip() or not new.strip() or old == new:
+        print("Give two different, non-empty owner IDs.", file=out)
+        return 2
+    threads = briefs = cash_briefs = 0
+    for thread_id in storage.thread_ids():
+        thread = storage.thread(thread_id)
+        if thread.owner_id == old:
+            threads += 1
+            if write:
+                storage.save_thread(thread_id, replace(thread, owner_id=new))
+    for brief_id in storage.brief_ids():
+        history = storage.brief(brief_id)
+        if not any(v.owner_id == old for v in history.versions):
+            continue
+        if isinstance(history.versions[0], CashBrief):
+            cash_briefs += 1
+        else:
+            briefs += 1
+        if write:
+            moved = BriefHistory.restore(
+                tuple(
+                    replace(v, owner_id=new) if v.owner_id == old else v
+                    for v in history.versions
+                ),
+                history.approved_version,
+                history.ended_because,
+            )
+            storage.save_brief(brief_id, moved)
+    counts = (
+        f"{_count(threads, 'thread')}, {_count(briefs, 'Brief')} "
+        f"and {_count(cash_briefs, 'Cash Brief')}"
+    )
+    if write:
+        print(f"Moved {counts}.", file=out)
+    else:
+        print(f"Would move {counts}. Nothing written; add --write to move them.", file=out)
+    return 0
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def _show(engine: Engine, brief_id: str, out) -> None:
