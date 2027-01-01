@@ -100,6 +100,9 @@ def test_a_cash_briefs_first_results_are_emailed_once_and_said_in_the_thread():
     assert email.to == PLANNER
     assert email.subject.startswith("Travel Scout: first results, DEN to London")
     assert "https://flights.example/den-lon" in email.body
+    assert email.body.rstrip().endswith(
+        f"https://travel-scout.example/?scout={world.brief_id}"
+    )
     assert world.proposals_news() == ["Alert sent: first results."]
     world.clock.advance(DAY)
     assert world.alerts() == []

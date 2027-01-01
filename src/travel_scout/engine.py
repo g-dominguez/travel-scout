@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
+from urllib.parse import urlencode
 
 from travel_scout.alerts import decide_alerts
 from travel_scout.cash_alerts import decide_cash_alerts
@@ -1110,10 +1111,9 @@ class Engine:
         )
 
     def thread_link(self, brief_id: str) -> str:
-        """The link an email gives for the Brief's thread. Scout's screens
-        are a tab in Travel Tabby (ADR 0005), which has no address per Brief
-        yet, so this is the app's home page for every Brief until #84."""
-        return f"{self._app_url}/"
+        """The link an email gives for the Brief's thread: Travel Tabby's
+        Scout tab open on this Brief (ADR 0005, #84)."""
+        return f"{self._app_url}/?{urlencode({'scout': brief_id})}"
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():
