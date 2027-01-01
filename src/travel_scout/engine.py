@@ -159,6 +159,7 @@ RECHECK_REUSE = timedelta(minutes=10)
 """A Proposal opened again this soon after a recheck spends no new call."""
 
 NOT_RECHECKED_ENDED = "Not rechecked: this Brief has ended. These are the seats last seen."
+NOT_RECHECKED_PAUSED = "Not rechecked: this Brief is paused. These are the seats last seen."
 RECHECK_FAILED = (
     "The recheck call failed, which says nothing about availability. "
     "These are the seats last seen."
@@ -253,26 +254,73 @@ class Engine:
         return self._storage.add_brief(BriefHistory(brief))
 
     def approve(self, brief_id: str, version: int) -> bool:
-        """Approve a Brief version so it runs. Raises InvalidBrief if it can't,
-        or, for a Cash Brief, if its searches don't fit the daily allowance
-        alongside the other running Cash Briefs. Once it is saved, turns the
+        """Approve a Brief version so it runs, resuming the Brief if it was
+        paused. Raises InvalidBrief if it can't, if it was paused and
+        "arrive by" has passed, or, for a Cash Brief, if its searches don't
+        fit the daily allowance alongside the other running Cash Briefs.
+        Once it is saved, turns the
         busy jobs on. Returns whether they are on; if not, the approval
         still counts and the daily check turns them on."""
         history = self._storage.brief(brief_id)
         brief = history.versions[version - 1] if 1 <= version <= len(history.versions) else None
+        if history.paused and brief is not None:
+            self._check_arrive_by(brief)
         if isinstance(brief, CashBrief) and not validate(brief):
             # Checked before approving, so a refused version is never marked
             # approved. An invalid one is refused below with its reasons.
-            others = [
-                other
-                for other_id, other in self._running_briefs()
-                if other_id != brief_id and isinstance(other, CashBrief)
-            ]
-            refusal = allowance_refusal(brief, others, self._today())
-            if refusal:
-                raise InvalidBrief(refusal)
+            self._check_allowance(brief_id, brief)
+        was_paused = history.paused
         history.approve(version)
+        history.resume()
         self._storage.save_brief(brief_id, history)
+        if was_paused:
+            self._restart_summary_week(brief_id)
+        return self._turn_jobs_on(brief_id)
+
+    def resume(self, brief_id: str) -> bool:
+        """Turn a paused Brief back on, then the busy jobs. Raises
+        InvalidBrief if "arrive by" has passed or, for a Cash Brief, if its
+        searches don't fit the daily allowance (as `approve`). Returns
+        whether the jobs are on; if not, the daily check turns them on."""
+        history = self._storage.brief(brief_id)
+        brief = history.versions[history.approved_version - 1]
+        self._check_arrive_by(brief)
+        if isinstance(brief, CashBrief):
+            self._check_allowance(brief_id, brief)
+        history.resume()
+        self._storage.save_brief(brief_id, history)
+        self._restart_summary_week(brief_id)
+        return self._turn_jobs_on(brief_id)
+
+    def _restart_summary_week(self, brief_id: str) -> None:
+        """After a resume the next weekly summary is a week away, not due at
+        once because the last one is old."""
+        alerts = self._storage.alert_history(brief_id)
+        if alerts.started is not None:
+            self._storage.save_alert_history(
+                brief_id, replace(alerts, last_summary=self._clock.now())
+            )
+
+    def _check_arrive_by(self, brief: AnyBrief) -> None:
+        """Raises InvalidBrief if the Brief's last day has passed."""
+        if self._today() > _last_day(brief):
+            raise InvalidBrief(
+                [f'"Arrive by" has passed (the last day was {_last_day(brief)}).']
+            )
+
+    def _check_allowance(self, brief_id: str, brief: CashBrief) -> None:
+        """Raises InvalidBrief if the Cash Brief's searches don't fit the
+        daily allowance alongside the other running Cash Briefs."""
+        others = [
+            other
+            for other_id, other in self._running_briefs()
+            if other_id != brief_id and isinstance(other, CashBrief)
+        ]
+        refusal = allowance_refusal(brief, others, self._today())
+        if refusal:
+            raise InvalidBrief(refusal)
+
+    def _turn_jobs_on(self, brief_id: str) -> bool:
         if self._schedules is None:
             return True
         try:
@@ -286,9 +334,16 @@ class Engine:
         """The Planner tapped Booked: the Brief ends and stops searching."""
         self._end(brief_id, EndReason.BOOKED)
 
-    def stop(self, brief_id: str) -> None:
-        """The Planner tapped Stop: the Brief ends and stops searching."""
-        self._end(brief_id, EndReason.STOPPED)
+    def pause(self, brief_id: str) -> None:
+        """Turn the Brief off until it is resumed: no searches, Proposals or
+        alerts, and no share of the calls or the cash allowance."""
+        history = self._storage.brief(brief_id)
+        history.pause()
+        self._storage.save_brief(brief_id, history)
+
+    def paused(self, brief_id: str) -> bool:
+        """Whether the Planner paused the Brief."""
+        return self._storage.brief(brief_id).paused
 
     def ended_because(self, brief_id: str) -> EndReason | None:
         """Why the Brief ended, or None while it hasn't."""
@@ -947,7 +1002,10 @@ class Engine:
         last_seen = view_of(proposal)
         brief = self.running_brief(brief_id)
         if brief is None:
-            return OpenedProposal(last_seen, False, NOT_RECHECKED_ENDED)
+            paused = self._storage.brief(brief_id).paused
+            return OpenedProposal(
+                last_seen, False, NOT_RECHECKED_PAUSED if paused else NOT_RECHECKED_ENDED
+            )
         search = _one_day(brief, proposal.origin, proposal.destination, proposal.departs_on)
         recent = self._recent_recheck(brief_id, search)
         if recent is not None:
@@ -1116,7 +1174,12 @@ class Engine:
         return f"{self._app_url}/?{urlencode({'scout': brief_id})}"
 
     def _end_briefs_past_arrive_by(self) -> None:
-        for brief_id, brief in self._running_briefs():
+        """Running and paused Briefs alike end once their last day passes."""
+        for brief_id in self._storage.brief_ids():
+            history = self._storage.brief(brief_id)
+            if history.approved_version is None or history.ended_because is not None:
+                continue
+            brief = history.versions[history.approved_version - 1]
             if self._today() > _last_day(brief):
                 self._end(brief_id, EndReason.ARRIVE_BY_PASSED)
 
@@ -1317,6 +1380,7 @@ class Engine:
                 f"Version {version} isn't the latest card. Approve the latest one.",
             )
         else:
+            was_paused = self._storage.brief(thread_id).paused
             try:
                 jobs_on = self.approve(thread_id, version)
             except InvalidBrief as refused:
@@ -1327,21 +1391,8 @@ class Engine:
                     reasons=tuple(refused.reasons),
                 )
             else:
-                brief = self.running_brief(thread_id)
-                share = self.call_share(thread_id)
-                start = (
-                    "Searches start on the next run"
-                    if jobs_on
-                    else "Searches start after the next daily check at 00:05 UTC"
-                )
-                said = (
-                    f"Version {version} approved. Its cash searches use "
-                    f"{credits_a_day(brief, self._today())} of the "
-                    f"{DAILY_CASH_CREDITS} credits a day Cash Briefs share."
-                    if isinstance(brief, CashBrief)
-                    else f"Version {version} approved. {start}, "
-                    f"within this Brief's share of {share.calls_a_day} calls a day."
-                )
+                done = "approved and resumed" if was_paused else "approved"
+                said = f"Version {version} {done}. {self._what_runs(thread_id, jobs_on)}"
                 reply = self._message(MessageKind.APPROVED, said, version=version)
         self._storage.save_thread(thread_id, thread.add(reply))
 
@@ -1354,6 +1405,8 @@ class Engine:
         ended = history.ended_because if history else None
         if ended is not None:
             status = ThreadStatus.ENDED
+        elif history is not None and history.paused:
+            status = ThreadStatus.PAUSED
         elif approved is not None:
             status = ThreadStatus.RUNNING
         elif thread.card_version is not None:
@@ -1417,9 +1470,73 @@ class Engine:
         """The Planner tapped Booked in the thread."""
         self._end_thread(thread_id, EndReason.BOOKED, "Booked.")
 
-    def stop_thread(self, thread_id: str) -> None:
-        """The Planner tapped Stop in the thread."""
-        self._end_thread(thread_id, EndReason.STOPPED, "Stopped.")
+    def _what_runs(self, brief_id: str, jobs_on: bool) -> str:
+        """What the Brief's searches use, now that it runs."""
+        brief = self.running_brief(brief_id)
+        if isinstance(brief, CashBrief):
+            return (
+                f"Its cash searches use {credits_a_day(brief, self._today())} of "
+                f"the {DAILY_CASH_CREDITS} credits a day Cash Briefs share."
+            )
+        start = (
+            "Searches start on the next run"
+            if jobs_on
+            else "Searches start after the next daily check at 00:05 UTC"
+        )
+        share = self.call_share(brief_id)
+        return f"{start}, within this Brief's share of {share.calls_a_day} calls a day."
+
+    def resume_thread(self, thread_id: str) -> None:
+        """The Planner tapped Resume in the thread."""
+        thread = self._storage.thread(thread_id)
+        why_not = self._cant_switch(thread_id, thread, pausing=False)
+        if why_not is not None:
+            self._storage.save_thread(
+                thread_id, thread.add(self._message(MessageKind.NOTE, why_not))
+            )
+            return
+        try:
+            jobs_on = self.resume(thread_id)
+        except InvalidBrief as refused:
+            reply = self._message(
+                MessageKind.NOT_RESUMED,
+                "This Brief can't resume.",
+                reasons=tuple(refused.reasons),
+            )
+        else:
+            reply = self._message(
+                MessageKind.RESUMED, f"Resumed. {self._what_runs(thread_id, jobs_on)}"
+            )
+        self._storage.save_thread(thread_id, thread.add(reply))
+
+    def _cant_switch(self, thread_id: str, thread: Thread, *, pausing: bool) -> str | None:
+        """Why the Brief can't be paused (or resumed), if it can't."""
+        history = self._history(thread_id, thread)
+        if history is None or history.approved_version is None:
+            verb = "pause" if pausing else "resume"
+            return f"There's no Brief to {verb} yet. Nothing runs until a Brief is approved."
+        if history.ended_because is not None:
+            return f"This Brief has ended ({history.ended_because.value})."
+        if pausing and history.paused:
+            return "This Brief is already paused."
+        if not pausing and not history.paused:
+            return "This Brief isn't paused."
+        return None
+
+    def pause_thread(self, thread_id: str) -> None:
+        """The Planner tapped Pause in the thread."""
+        thread = self._storage.thread(thread_id)
+        why_not = self._cant_switch(thread_id, thread, pausing=True)
+        if why_not is not None:
+            reply = self._message(MessageKind.NOTE, why_not)
+        else:
+            self.pause(thread_id)
+            reply = self._message(
+                MessageKind.PAUSED,
+                "Paused. This Brief won't search, build Proposals or send alerts "
+                "until you resume it. You can still change it here.",
+            )
+        self._storage.save_thread(thread_id, thread.add(reply))
 
     def _end_thread(self, thread_id: str, reason: EndReason, said: str) -> None:
         thread = self._storage.thread(thread_id)
@@ -1477,6 +1594,11 @@ class Engine:
             return
         history = self._storage.brief(thread_id)
         running = history.runnable()
+        if history.paused:
+            # Yes would approve a new version and quietly resume the Brief.
+            note = "This Brief is paused. Resume it, then answer this question."
+            self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
+            return
         if running is None:
             note = "This Brief has ended, so the question no longer needs an answer."
             self._storage.save_thread(thread_id, thread.add(self._message(MessageKind.NOTE, note)))
@@ -1551,7 +1673,7 @@ class Engine:
         at the spend cap, or when the spend can't be read. Only reading
         messages needs the model; the buttons never do."""
         still = (
-            "Approve, Booked, Stop and Stretch answers still work, and award "
+            "Approve, Booked, Pause, Resume and Stretch answers still work, and award "
             "searches keep running."
         )
         try:

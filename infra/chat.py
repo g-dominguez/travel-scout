@@ -30,7 +30,9 @@ ROUTES = (
     ("/briefs/{briefId}/messages", apigw.HttpMethod.POST),
     ("/briefs/{briefId}/approve", apigw.HttpMethod.POST),
     ("/briefs/{briefId}/booked", apigw.HttpMethod.POST),
-    ("/briefs/{briefId}/stop", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/pause", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/resume", apigw.HttpMethod.POST),
+    ("/briefs/{briefId}/stop", apigw.HttpMethod.POST),  # Pause's old name (#87)
     ("/briefs/{briefId}/stretch/{number}", apigw.HttpMethod.POST),
     ("/briefs/{briefId}/proposals/{proposalId}/open", apigw.HttpMethod.POST),
 )

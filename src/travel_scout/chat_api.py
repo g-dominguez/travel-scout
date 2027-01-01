@@ -16,7 +16,10 @@ Routes (one thread per Brief; the thread's ID is the Brief's ID):
     POST /briefs/{briefId}/messages {"text": ...}: the Planner says something
     POST /briefs/{briefId}/approve  {"version": n}: Approve on a Brief card
     POST /briefs/{briefId}/booked   Booked: the Brief ends
-    POST /briefs/{briefId}/stop     Stop: the Brief ends
+    POST /briefs/{briefId}/pause    Pause: the Brief is off until resumed
+    POST /briefs/{briefId}/stop     Pause's old name, kept until Travel Tabby
+                                    switches its button (#87)
+    POST /briefs/{briefId}/resume   Resume a paused Brief
     POST /briefs/{briefId}/stretch/{number}  {"answer": "yes" | "no"}: answer
                                     a Stretch question
     POST /briefs/{briefId}/proposals/{proposalId}/open  open a Proposal: its
@@ -105,8 +108,10 @@ def handle(event: dict, engine: Engine, sign_in: SignIn) -> dict:
             engine.approve_thread(brief_id, _version(event))
         elif route == "POST /briefs/{briefId}/booked":
             engine.booked_thread(brief_id)
-        elif route == "POST /briefs/{briefId}/stop":
-            engine.stop_thread(brief_id)
+        elif route in ("POST /briefs/{briefId}/pause", "POST /briefs/{briefId}/stop"):
+            engine.pause_thread(brief_id)
+        elif route == "POST /briefs/{briefId}/resume":
+            engine.resume_thread(brief_id)
         elif route == "POST /briefs/{briefId}/stretch/{number}":
             yes = _answer(event)
             try:

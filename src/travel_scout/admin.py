@@ -1,9 +1,9 @@
 """A command line for the Planner until the chat exists (issue #14): keep the
 Transfer Partner list, add and approve a Brief, see what a Brief has found,
-and stop it. Runs on a laptop against the hosted table with the caller's own
+and pause or resume it. Runs on a laptop against the hosted table with the caller's own
 AWS credentials. It never searches, calls the model or sends email.
 
-Approving a Brief turns the busy jobs on, like approving in the chat. Their
+Approving or resuming a Brief turns the busy jobs on, like the chat does. Their
 rule names come from the stack's BusyRules output (`--stack`, default
 TravelScout), read with the same credentials. If that fails, the Brief is
 still approved and the daily check at 00:05 UTC turns the jobs on.
@@ -11,7 +11,8 @@ still approved and the daily check at 00:05 UTC turns the jobs on.
     uv run python -m travel_scout.admin --table TABLE keep-transfer-partners FILE
     uv run python -m travel_scout.admin --table TABLE add-brief FILE
     uv run python -m travel_scout.admin --table TABLE show BRIEF_ID
-    uv run python -m travel_scout.admin --table TABLE stop BRIEF_ID
+    uv run python -m travel_scout.admin --table TABLE pause BRIEF_ID
+    uv run python -m travel_scout.admin --table TABLE resume BRIEF_ID
     uv run python -m travel_scout.admin --table TABLE rekey-owner OLD_ID NEW_ID [--write]
 
 `rekey-owner` moves every thread, Brief and Cash Brief (all versions) from
@@ -97,7 +98,8 @@ def run(argv: list[str], storage=None, out=sys.stdout, schedules=None) -> int:
     commands.add_parser("keep-transfer-partners").add_argument("file")
     commands.add_parser("add-brief").add_argument("file")
     commands.add_parser("show").add_argument("brief_id")
-    commands.add_parser("stop").add_argument("brief_id")
+    commands.add_parser("pause").add_argument("brief_id")
+    commands.add_parser("resume").add_argument("brief_id")
     rekey = commands.add_parser("rekey-owner")
     rekey.add_argument("old_owner_id")
     rekey.add_argument("new_owner_id")
@@ -108,7 +110,7 @@ def run(argv: list[str], storage=None, out=sys.stdout, schedules=None) -> int:
         storage = DynamoDbStorage(table_name=args.table)
     if args.command == "rekey-owner":
         return _rekey_owner(storage, args.old_owner_id, args.new_owner_id, args.write, out)
-        if schedules is None and args.command == "add-brief":
+        if schedules is None and args.command in ("add-brief", "resume"):
             schedules = EventBridgeSchedules(busy_rules_from_stack(args.stack))
     engine = engine_on(storage, schedules)
     if args.command == "keep-transfer-partners":
@@ -132,9 +134,24 @@ def run(argv: list[str], storage=None, out=sys.stdout, schedules=None) -> int:
             )
     elif args.command == "show":
         _show(engine, args.brief_id, out)
-    elif args.command == "stop":
-        engine.stop(args.brief_id)
-        print(f"Brief {args.brief_id} stopped.", file=out)
+    elif args.command == "pause":
+        engine.pause(args.brief_id)
+        print(f"Brief {args.brief_id} paused.", file=out)
+    elif args.command == "resume":
+        try:
+            jobs_on = engine.resume(args.brief_id)
+        except InvalidBrief as e:
+            print(f"Brief {args.brief_id} can't resume:", file=out)
+            for reason in e.reasons:
+                print(f"- {reason}", file=out)
+            return 1
+        print(f"Brief {args.brief_id} resumed.", file=out)
+        if not jobs_on:
+            print(
+                "The jobs couldn't be turned on from here; searches start after "
+                "the next daily check at 00:05 UTC.",
+                file=out,
+            )
     return 0
 
 
@@ -167,6 +184,7 @@ def _rekey_owner(storage, old: str, new: str, write: bool, out) -> int:
                 ),
                 history.approved_version,
                 history.ended_because,
+                paused=history.paused,
             )
             storage.save_brief(brief_id, moved)
     counts = (
@@ -186,7 +204,12 @@ def _count(n: int, noun: str) -> str:
 
 def _show(engine: Engine, brief_id: str, out) -> None:
     ended = engine.ended_because(brief_id)
-    print(f"Brief {brief_id}: {'ended, ' + ended.value if ended else 'running'}", file=out)
+    state = (
+        f"ended, {ended.value}" if ended
+        else "paused" if engine.paused(brief_id)
+        else "running"
+    )
+    print(f"Brief {brief_id}: {state}", file=out)
     share = engine.call_share(brief_id)
     print(f"Calls today: {share.used_today} of {share.calls_a_day}", file=out)
     picks = engine.todays_searches(brief_id)

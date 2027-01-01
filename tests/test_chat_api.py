@@ -5,6 +5,8 @@ import base64
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from travel_scout.chat_api import SignIn, handle
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
@@ -274,15 +276,26 @@ def test_a_stretch_question_is_answered_yes_or_no_through_the_api():
     assert question["stretch"]["answer"] == "yes"
 
 
-def test_booked_and_stop_end_the_brief_through_the_api():
+def test_booked_ends_the_brief_through_the_api():
     from test_chat_proposals import World
 
-    booked, stopped = World(), World()
+    booked = World()
 
     status, thread = call(booked.engine, "POST /briefs/{briefId}/booked", brief_id=booked.thread_id)
-    assert (status, thread["ended_because"]) == (200, "booked")
-    status, thread = call(stopped.engine, "POST /briefs/{briefId}/stop", brief_id=stopped.thread_id)
-    assert (status, thread["ended_because"]) == (200, "stopped")
+    assert (status, thread["status"], thread["ended_because"]) == (200, "ended", "booked")
+
+
+@pytest.mark.parametrize("pause", ["POST /briefs/{briefId}/pause", "POST /briefs/{briefId}/stop"])
+def test_pause_and_resume_through_the_api_with_stop_still_pausing(pause):
+    from test_chat_proposals import World
+
+    world = World()
+
+    status, thread = call(world.engine, pause, brief_id=world.thread_id)
+    assert (status, thread["status"], thread["ended_because"]) == (200, "paused", None)
+    status, thread = call(world.engine, "POST /briefs/{briefId}/resume", brief_id=world.thread_id)
+    assert (status, thread["status"]) == (200, "running")
+    assert thread["messages"][-1]["kind"] == "resumed"
 
 
 def test_the_thread_carries_its_proposals_grouped_by_day_and_hub_with_alert_labels():

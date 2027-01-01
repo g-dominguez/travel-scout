@@ -19,6 +19,7 @@ from enum import Enum
 from travel_scout.brief import Brief, BriefHistory, Cabin, CashBrief, EndReason
 
 CASH_KIND = {"kind": "cash"}
+PAUSED = "stopped"  # how a paused BriefHistory is stored
 """Marks a Cash Brief version. Award versions have no mark, as before."""
 from travel_scout.ports import AwardSearch
 
@@ -55,7 +56,9 @@ def encode(value):
                 for v in value.versions
             ],
             "approved_version": value.approved_version,
-            "ended_because": encode(value.ended_because),
+            # A pause is stored as "stopped", the word from before #87, so
+            # Briefs stopped then are paused now and nothing new is stored.
+            "ended_because": PAUSED if value.paused else encode(value.ended_because),
         }
     if dataclasses.is_dataclass(value):
         return {
@@ -81,7 +84,12 @@ def decode(kind, data):
                 for v in data["versions"]
             ),
             approved_version=data["approved_version"],
-            ended_because=decode(EndReason | None, data["ended_because"]),
+            ended_because=(
+                None
+                if data["ended_because"] == PAUSED
+                else decode(EndReason | None, data["ended_because"])
+            ),
+            paused=data["ended_because"] == PAUSED,
         )
     if kind is AwardSearch:
         return AwardSearch(

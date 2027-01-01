@@ -268,7 +268,9 @@ def test_every_chat_route_needs_a_travel_tabby_prod_sign_in(template):
         "POST /briefs/{briefId}/approve",
         "POST /briefs/{briefId}/booked",
         "POST /briefs/{briefId}/messages",
+        "POST /briefs/{briefId}/pause",
         "POST /briefs/{briefId}/proposals/{proposalId}/open",
+        "POST /briefs/{briefId}/resume",
         "POST /briefs/{briefId}/stop",
         "POST /briefs/{briefId}/stretch/{number}",
     ]

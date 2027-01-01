@@ -22,7 +22,7 @@ from travel_scout.brief import (
     EndReason,
     PointsLimit,
 )
-from travel_scout.codec import encode
+from travel_scout.codec import decode, encode
 from travel_scout.dynamodb import DynamoDbStorage, create_table
 from travel_scout.engine import Engine
 from travel_scout.fakes import (
@@ -836,3 +836,32 @@ def test_a_cash_notice_is_added_once(client):
     assert storage(client).add_cash_notice("b1", "allowance 2027-05-04") is False
     assert storage(client).add_cash_notice("b2", "allowance 2027-05-04") is True
     assert storage(client).add_cash_notice("b1", "allowance 2027-05-05") is True
+
+
+def test_a_paused_brief_comes_back_paused(client):
+    history = BriefHistory(europe_brief())
+    history.approve(1)
+    history.pause()
+    brief_id = storage(client).add_brief(history)
+
+    back = storage(client).brief(brief_id)
+
+    assert (back.paused, back.ended_because, back.runnable()) == (True, None, None)
+
+
+def test_a_brief_stopped_before_pause_existed_comes_back_paused_and_resumable():
+    # Before #87, Stop stored "stopped" as the reason the Brief ended.
+    stored = {
+        "versions": [encode(europe_brief())],
+        "approved_version": 1,
+        "ended_because": "stopped",
+    }
+
+    history = decode(BriefHistory, stored)
+
+    assert (history.paused, history.ended_because) == (True, None)
+    history.resume()
+    assert history.runnable() == europe_brief()
+    assert encode(history)["ended_because"] is None
+    history.pause()
+    assert encode(history) == stored

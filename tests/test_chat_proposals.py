@@ -54,7 +54,7 @@ def made_up_seat(**changes) -> AwardSeat:
 class World:
     """One running solo Brief, written and approved in the chat."""
 
-    def __init__(self, seats=(made_up_seat(),), replies=(), clock=None) -> None:
+    def __init__(self, seats=(made_up_seat(),), replies=(), clock=None, schedules=None) -> None:
         self.clock = clock or FakeClock(NOW)
         self.mailer = FakeMailer()
         self.award_source = FakeAwardSource(list(seats))
@@ -74,6 +74,7 @@ class World:
             # Rounds here stand for later runs; when an identical search
             # may repeat is tested in test_search_runner and test_search_picks.
             repeat_interval=timedelta(0),
+            schedules=schedules,
         )
         self.engine.keep_transfer_partners(
             TransferPartnerList(
@@ -244,7 +245,7 @@ def test_opening_a_proposal_of_an_ended_brief_spends_no_call():
     world = World()
     world.a_round()
     [listed] = world.thread().proposals
-    world.engine.stop(world.thread_id)
+    world.engine.booked(world.thread_id)
     searches_before = len(world.award_source.searches)
 
     opened = world.engine.open_proposal(world.thread_id, listed.proposal_id)
@@ -448,29 +449,16 @@ def test_booked_ends_the_brief_and_says_so_in_the_thread():
     assert len(world.award_source.searches) == searches_before
 
 
-def test_stop_ends_the_brief_and_says_so_in_the_thread():
-    world = World()
-
-    world.engine.stop_thread(world.thread_id)
-
-    thread = world.thread()
-    assert thread.ended_because == "stopped"
-    assert thread.messages[-1].text == (
-        "Stopped. This Brief has ended: no more searches, Proposals or alerts."
-    )
-    assert world.engine.running_brief_ids() == []
-
-
 def test_a_brief_that_has_ended_keeps_its_first_reason():
     world = World()
-    world.engine.stop_thread(world.thread_id)
+    world.engine.booked_thread(world.thread_id)
 
     world.engine.booked_thread(world.thread_id)
 
     thread = world.thread()
-    assert thread.ended_because == "stopped"
+    assert thread.ended_because == "booked"
     assert thread.messages[-1].kind == MessageKind.NOTE
-    assert thread.messages[-1].text == "This Brief has already ended (stopped)."
+    assert thread.messages[-1].text == "This Brief has already ended (booked)."
 
 
 def test_a_thread_with_no_brief_card_yet_has_nothing_to_end():
@@ -479,7 +467,7 @@ def test_a_thread_with_no_brief_card_yet_has_nothing_to_end():
     engine = World(replies=[extracted(), "Who's flying?"]).engine
     thread_id = engine.start_thread(owner_id="planner-1", prompt="Help me get home")
 
-    engine.stop_thread(thread_id)
+    engine.booked_thread(thread_id)
 
     assert engine.thread(thread_id).messages[-1].text == (
         "There's no Brief to end yet. Nothing runs until a Brief is approved."
@@ -491,8 +479,8 @@ def test_a_thread_with_no_brief_card_yet_has_nothing_to_end():
 
 AT_CAP_NOTE = (
     "This month's spend has reached the $25.00 cap, so I can't read new "
-    "messages until next month. Approve, Booked, Stop and Stretch answers "
-    "still work, and award searches keep running."
+    "messages until next month. Approve, Booked, Pause, Resume and Stretch "
+    "answers still work, and award searches keep running."
 )
 
 
@@ -532,8 +520,8 @@ def test_when_the_spend_cant_be_read_a_message_is_not_read_by_the_model():
     assert len(world.model.prompts) == prompts
     assert world.thread().messages[-1].text == (
         "This month's spend couldn't be read, so I can't read new messages "
-        "until it can. Approve, Booked, Stop and Stretch answers still work, "
-        "and award searches keep running."
+        "until it can. Approve, Booked, Pause, Resume and Stretch answers still "
+        "work, and award searches keep running."
     )
 
 

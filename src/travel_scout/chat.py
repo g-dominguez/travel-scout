@@ -12,7 +12,7 @@ The split of work is strict:
 One thread per Brief: the thread's ID is the Brief's ID, the ID the chat
 API's `/briefs/{id}` routes take. A thread is a list of messages of a few
 kinds (`MessageKind`). Later kinds (Proposals, Stretch questions, Booked,
-Stop) are added as new kinds with their own optional fields on `Message`.
+Pause, Resume) are added as new kinds with their own optional fields on `Message`.
 """
 
 import json
@@ -165,7 +165,10 @@ class MessageKind(Enum):
     NOT_APPROVED = "not approved"  # approval refused, with reasons
     NOTE = "note"  # anything else Travel Scout says
     STRETCH_QUESTION = "stretch question"  # asks to go past a Stretch
-    ENDED = "ended"  # the Planner tapped Booked or Stop
+    ENDED = "ended"  # the Planner tapped Booked
+    PAUSED = "paused"  # the Planner tapped Pause
+    RESUMED = "resumed"  # the Planner tapped Resume
+    NOT_RESUMED = "not resumed"  # Resume refused, with reasons
     PROPOSALS = "proposals"  # an alert email went out; says what changed
 
 
@@ -800,6 +803,7 @@ class ThreadStatus(Enum):
     DRAFTING = "drafting"  # no Brief card yet
     WAITING_FOR_APPROVAL = "waiting for approval"  # a card, never approved
     RUNNING = "running"  # an approved version runs
+    PAUSED = "paused"  # approved, but the Planner paused it
     ENDED = "ended"
 
 

@@ -125,7 +125,7 @@ def test_the_engine_sends_a_weekly_summary_when_nothing_is_new():
 
 def test_a_brief_that_has_ended_gets_no_alerts_or_summaries():
     setup = Setup()
-    setup.engine.stop(setup.brief_id)
+    setup.engine.booked(setup.brief_id)
 
     setup.clock.advance(timedelta(days=7))
 

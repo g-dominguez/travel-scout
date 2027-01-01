@@ -110,3 +110,15 @@ def test_the_same_or_an_empty_owner_id_is_refused():
         out = io.StringIO()
         assert run(["rekey-owner", *ids, "--write"], storage=storage, out=out) == 2
     assert storage.thread(storage.thread_ids()[0]).owner_id == OLD
+
+
+def test_a_paused_brief_stays_paused_when_moved():
+    storage = InMemoryStorage()
+    history = BriefHistory(replace(europe_brief(), owner_id=OLD))
+    history.approve(1)
+    history.pause()
+    brief_id = storage.add_brief(history)
+
+    rekey(storage, "--write")
+
+    assert storage.brief(brief_id).paused is True

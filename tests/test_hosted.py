@@ -101,16 +101,22 @@ def test_the_admin_command_line_refuses_an_invalid_brief_with_reasons(aws, tmp_p
     assert "- No Cash Limit" in out.getvalue()
 
 
-def test_the_admin_command_line_stops_a_brief(aws):
+def test_the_admin_command_line_pauses_and_resumes_a_brief(aws):
     storage = table(aws)
-    out = io.StringIO()
-    run(["add-brief", str(EXAMPLES / "brief.example.json")], storage, out)
+    run(["add-brief", str(EXAMPLES / "brief.example.json")], storage, io.StringIO())
     [brief_id] = storage.brief_ids()
 
-    run(["stop", brief_id], storage, out)
+    out = io.StringIO()
+    run(["pause", brief_id], storage, out)
     run(["show", brief_id], storage, out)
+    assert f"Brief {brief_id} paused." in out.getvalue()
+    assert f"Brief {brief_id}: paused" in out.getvalue()
 
-    assert f"Brief {brief_id}: ended, stopped" in out.getvalue()
+    out = io.StringIO()
+    run(["resume", brief_id], storage, out)
+    run(["show", brief_id], storage, out)
+    assert f"Brief {brief_id} resumed." in out.getvalue()
+    assert f"Brief {brief_id}: running" in out.getvalue()
 
 
 def test_each_handler_runs_its_engine_operation_on_the_hosted_table(aws, monkeypatch):

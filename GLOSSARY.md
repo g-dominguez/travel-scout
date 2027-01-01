@@ -7,8 +7,16 @@ Terms shared with `award-search-mcp` (Award Seat, Loyalty Program, Points Limit,
 ## Language
 
 **Brief**:
-The agreed, written description of what the agent is looking for, with the limits it must work within. The agent works only from an approved Brief.
+The agreed, written description of what the agent is looking for, with the limits it must work within. The agent works only from an approved Brief. A Brief ends for good only when the Planner taps Booked or once "arrive by" (plus any Stretch) has passed.
 _Avoid_: Request, search, query, trip
+
+**Pause**:
+What the Planner does to turn a running Brief off for a while without ending it. A paused Brief searches nothing, builds no Proposals, sends no emails and takes no share of the daily calls or the cash allowance. Its chat stays open, and "arrive by" passing still ends it.
+_Avoid_: Stop (Pause's name before #87, and Travel Tabby's word for a place on a Plan), cancel, end
+
+**Resume**:
+Turning a paused Brief back on, with Resume or by approving a new version. Refused once "arrive by" has passed, or for a Cash Brief whose searches don't fit the daily cash allowance.
+_Avoid_: Restart, unpause
 
 **Cash Brief**:
 A Brief for cash fares rather than award seats: one way, from an airport, a few airports or a whole city, to the same, for a set number of Travelers who all fly the same flights in one list of Acceptable Cabins. It may have a Cash Limit (optional) but has no Points Limit, Booking Groups, Reach or Positioning. A round trip is two Cash Briefs.

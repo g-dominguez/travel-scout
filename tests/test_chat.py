@@ -448,7 +448,7 @@ def test_an_ended_brief_takes_no_more_changes():
     engine = make_engine(model)
     thread_id = europe_thread(engine)
     engine.approve_thread(thread_id, version=1)
-    engine.stop(thread_id)
+    engine.booked(thread_id)
     calls_before = len(model.prompts)
 
     engine.say(thread_id, "Make the cash limit $3,000")
@@ -458,7 +458,7 @@ def test_an_ended_brief_takes_no_more_changes():
     assert thread.status.value == "ended"
     assert thread.calls_a_day == 0
     assert thread.messages[-1].text == (
-        "This Brief has ended (stopped). Start a new thread for a new Brief."
+        "This Brief has ended (booked). Start a new thread for a new Brief."
     )
 
 
