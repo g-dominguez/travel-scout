@@ -79,7 +79,9 @@ class Setup:
         return self.mailer.sent[before:]
 
 
-def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_its_thread():
+def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_the_app():
+    """Travel Tabby has no address per Brief yet (#84), so the link opens the
+    app's home page, where the Planner taps Scout."""
     setup = Setup()
 
     [email] = setup.a_round()
@@ -87,7 +89,8 @@ def test_a_new_proposal_is_emailed_to_the_planner_with_a_link_to_its_thread():
     assert email.to == PLANNER
     assert email.subject.startswith("Travel Scout: 1 change, BOS to HND, ")
     assert "XX200" in email.body
-    assert f"{APP}/briefs/{setup.brief_id}" in email.body
+    assert email.body.rstrip().endswith(f"{APP}/")
+    assert "/briefs/" not in email.body
 
 
 def test_the_engine_does_not_alert_the_same_flight_twice():

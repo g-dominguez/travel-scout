@@ -11,8 +11,6 @@
     "appUrl": "",
     "searchEveryMinutes": 2,
     "buildProposalsEveryMinutes": 60,
-    "loginDomainPrefix": "",
-    "devUrl": "",
     "senderEmail": "",
     "manageSenderIdentity": true,
     "sendAlertsEveryMinutes": 10,

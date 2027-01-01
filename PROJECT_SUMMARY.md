@@ -1,7 +1,7 @@
 # Travel Scout: Project Summary
 
 Date: 2026-12-27
-Status: the v1 design agreed in a grilling session on 2026-12-27. v1 is built and deployed, and its live pass begins 2027-01-01 (the side-by-side trial, #16). How each piece was built, and what changed once it ran live, is in `PLAN.md`. Later decisions are in `docs/adr/`: ADR 0005 moves Scout's screens into Travel Tabby. This summary replaced `travel-agent-idea-summary.md` in Drive.
+Status: the v1 design agreed in a grilling session on 2026-12-27. v1 is built and deployed, and its live pass begins 2027-01-01 (the side-by-side trial, #16). How each piece was built, and what changed once it ran live, is in `PLAN.md`. Later decisions are in `docs/adr/`: ADR 0005 moved Scout's screens into Travel Tabby as a tab, with Travel Tabby's sign-in; Scout's own page and user pool are gone. This summary replaced `travel-agent-idea-summary.md` in Drive.
 
 See `GLOSSARY.md` for the terms in **bold** and `docs/adr/` for the decisions that are hard to reverse.
 

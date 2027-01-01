@@ -6,7 +6,6 @@ import aws_cdk as cdk
 import pytest
 from aws_cdk.assertions import Annotations, Match, Template
 
-import chat
 from stack import Settings, TravelScoutStack
 
 ACCOUNT, REGION = "111111111111", "us-east-1"
@@ -15,16 +14,6 @@ PROFILE = f":bedrock:{REGION}:{ACCOUNT}:inference-profile/us.anthropic.claude-so
 # Scout's own application inference profile, which the jobs call (issue #73).
 OWN_PROFILE = {"Fn::GetAtt": [Match.string_like_regexp("^ModelProfile"), "InferenceProfileArn"]}
 COST_TAG = {"Key": "Project", "Value": "travel-scout"}
-
-
-@pytest.fixture(scope="module", autouse=True)
-def built_page(tmp_path_factory):
-    """A stand-in for the built chat page, so no test here needs `npm run build`."""
-    web_dist = tmp_path_factory.mktemp("web-dist")
-    (web_dist / "index.html").write_text("<!doctype html><title>test</title>")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(chat, "WEB_DIST", web_dist)
-        yield web_dist
 
 
 @pytest.fixture(scope="module")
@@ -208,7 +197,6 @@ def test_every_resource_that_takes_tags_carries_the_cost_tag(template):
         "AWS::Lambda::Function",
         "AWS::Logs::LogGroup",
         "AWS::Bedrock::ApplicationInferenceProfile",
-        "AWS::S3::Bucket",
     ):
         for name, resource in template.find_resources(kind).items():
             if name.startswith("Custom"):
@@ -228,21 +216,22 @@ def only(template: Template, kind: str) -> dict:
     return found["Properties"]
 
 
-def test_the_login_is_for_one_planner_made_by_hand_with_no_self_sign_up(template):
-    pool = only(template, "AWS::Cognito::UserPool")
-    assert pool["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
-    assert pool["Policies"]["PasswordPolicy"]["MinimumLength"] >= 12
-
-
-def test_the_page_signs_in_with_the_code_grant_and_pkce_on_a_public_client(template):
-    client = only(template, "AWS::Cognito::UserPoolClient")
-    assert client.get("GenerateSecret", False) is False
-    assert client["AllowedOAuthFlows"] == ["code"]
-    assert client["AllowedOAuthFlowsUserPoolClient"] is True
-    assert set(client["AllowedOAuthScopes"]) == {"openid", "email"}
-    [callback] = client["CallbackURLs"]
-    assert "DomainName" in json.dumps(callback)  # the CloudFront page, not localhost
-    assert client["EnableTokenRevocation"] is True
+def test_scouts_own_page_and_user_pool_are_gone(template):
+    """ADR 0005, issue #80: the screens are a tab in Travel Tabby and sign-in
+    is Travel Tabby's, so Scout has no pool, login domain, bucket or CDN."""
+    for kind in (
+        "AWS::Cognito::UserPool",
+        "AWS::Cognito::UserPoolClient",
+        "AWS::Cognito::UserPoolDomain",
+        "AWS::S3::Bucket",
+        "AWS::CloudFront::Distribution",
+        "AWS::CloudFront::OriginAccessControl",
+        "AWS::CloudFront::ResponseHeadersPolicy",
+        "Custom::CDKBucketDeployment",
+    ):
+        template.resource_count_is(kind, 0)
+    outputs = template.to_json()["Outputs"]
+    assert not {"AppUrl", "UserPoolId", "UserPoolClientId", "LoginUrl"} & set(outputs)
 
 
 def ssm_parameter_ref(template: Template, name: str) -> dict:
@@ -342,41 +331,16 @@ def test_the_chat_lambda_reads_the_table_the_model_and_the_two_secrets_it_needs(
     assert "travel-scout/seats-aero-api-key-??????" in secrets[1]
 
 
-def test_the_page_is_served_from_a_private_bucket_through_cloudfront(template):
-    bucket = only(template, "AWS::S3::Bucket")
-    assert bucket["PublicAccessBlockConfiguration"] == {
-        "BlockPublicAcls": True,
-        "BlockPublicPolicy": True,
-        "IgnorePublicAcls": True,
-        "RestrictPublicBuckets": True,
-    }
-    template.resource_count_is("AWS::CloudFront::OriginAccessControl", 1)
-    config = only(template, "AWS::CloudFront::Distribution")["DistributionConfig"]
-    assert config["DefaultCacheBehavior"]["ViewerProtocolPolicy"] == "redirect-to-https"
-    assert {e["ErrorCode"] for e in config["CustomErrorResponses"]} == {403, 404}
-    headers = only(template, "AWS::CloudFront::ResponseHeadersPolicy")
-    security = headers["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"]
-    assert "frame-ancestors 'none'" in json.dumps(security["ContentSecurityPolicy"])
-
-
-def test_alert_links_point_at_the_chat_page_unless_an_app_url_is_set(template):
+def test_alert_links_point_at_travel_tabby_unless_an_app_url_is_set(template):
     functions = template.find_resources("AWS::Lambda::Function")
     [jobs] = [
         f for f in functions.values()
         if f["Properties"].get("Handler") == "travel_scout.handlers.run_searches"
     ]
     app_url = jobs["Properties"]["Environment"]["Variables"]["TRAVEL_SCOUT_APP_URL"]
-    assert "DomainName" in json.dumps(app_url)
+    assert app_url == "https://travel-tabby.com"
 
 
-def test_synth_refuses_when_the_chat_page_isnt_built(tmp_path):
-    with pytest.raises(FileNotFoundError, match="npm --prefix web run build"):
-        TravelScoutStack(
-            cdk.App(),
-            "TravelScout",
-            settings=Settings(web_dist=str(tmp_path)),
-            env=cdk.Environment(account=ACCOUNT, region=REGION),
-        )
 # --- Email (issue #13) ------------------------------------------------------
 
 PLANNER = "planner@example.com"

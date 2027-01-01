@@ -218,8 +218,9 @@ class Engine:
         cash_fares: CashFares | None = None,
         firecrawl_credits: FirecrawlCredits | None = None,
     ) -> None:
-        """`planner_email` is where alerts and summaries go. `app_url` is the
-        chat's base URL; a Brief's thread is at `{app_url}/briefs/{brief_id}`.
+        """`planner_email` is where alerts and summaries go. `app_url` is
+        where the Planner reaches Scout, linked from every email (see
+        `thread_link`).
         `spend_cap_usd` is the monthly spend cap (see `spend_cap_reached`).
         `repeat_interval` is the least time between identical searches (see
         `REPEAT_INTERVAL`). `leg_calls_a_day` caps connecting-leg award
@@ -1109,8 +1110,10 @@ class Engine:
         )
 
     def thread_link(self, brief_id: str) -> str:
-        """Where the Brief's chat thread is."""
-        return f"{self._app_url}/briefs/{brief_id}"
+        """The link an email gives for the Brief's thread. Scout's screens
+        are a tab in Travel Tabby (ADR 0005), which has no address per Brief
+        yet, so this is the app's home page for every Brief until #84."""
+        return f"{self._app_url}/"
 
     def _end_briefs_past_arrive_by(self) -> None:
         for brief_id, brief in self._running_briefs():
