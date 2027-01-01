@@ -16,8 +16,8 @@ from travel_scout.brief import CashBrief
 CREDITS_PER_SEARCH = 5
 """What one Google Flights search through Firecrawl costs."""
 
-DAILY_CASH_CREDITS = 150
-"""Credits a day for all Cash Briefs together (30 searches). The day resets
+DAILY_CASH_CREDITS = 400
+"""Credits a day for all Cash Briefs together (80 searches). The day resets
 at midnight UTC."""
 
 

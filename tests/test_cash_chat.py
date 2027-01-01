@@ -109,7 +109,7 @@ def test_a_cash_request_becomes_a_cash_brief_card_with_the_city_shown():
         "Max stops": "any",
         "Airlines": "any",
         "Connecting airports to avoid": "none",
-        "Searches": "each departure date once a day: 6 searches, 30 of the 150 "
+        "Searches": "each departure date once a day: 6 searches, 30 of the 400 "
         "credits a day Cash Briefs share",
         "Preferences": "none",
     }
@@ -129,7 +129,7 @@ def test_an_approved_cash_brief_runs_but_makes_no_award_searches():
     approved = engine.thread(thread_id).messages[-1]
     assert approved.kind == MessageKind.APPROVED
     assert approved.text == (
-        "Version 1 approved. Its cash searches use 30 of the 150 credits a "
+        "Version 1 approved. Its cash searches use 30 of the 400 credits a "
         "day Cash Briefs share."
     )
     assert isinstance(engine.running_brief(thread_id), CashBrief)
@@ -265,10 +265,10 @@ def test_when_the_place_lookup_fails_the_city_is_asked_about():
 
 def test_approval_over_the_allowance_is_refused_with_the_suggestions():
     wide = [dict(v) for v in CASH_VALUES]
-    wide[3] = {"field": "arrive_by", "value": "2027-05-23", "quote": "there by May 23"}
+    wide[3] = {"field": "arrive_by", "value": "2027-06-22", "quote": "there by June 22"}
     engine = make_engine(FakeModel([reply("cash", *wide)]))
     thread_id = engine.start_thread(
-        owner_id="planner-1", prompt=CASH_PROMPT.replace("May 6", "May 23")
+        owner_id="planner-1", prompt=CASH_PROMPT.replace("May 6", "June 22")
     )
 
     engine.approve_thread(thread_id, 1)
@@ -276,23 +276,23 @@ def test_approval_over_the_allowance_is_refused_with_the_suggestions():
     refused = engine.thread(thread_id).messages[-1]
     assert refused.kind == MessageKind.NOT_APPROVED
     assert refused.reasons == (
-        "This Brief needs 200 credits a day (40 searches: 20 departure dates "
-        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 150 credits "
+        "This Brief needs 500 credits a day (100 searches: 50 departure dates "
+        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 400 credits "
         "a day.",
-        "To fit, narrow the window to 15 departure dates: 150 credits a day.",
-        "To fit, drop premium economy: 100 credits a day.",
-        "To fit, search every other day: 100 credits a day.",
+        "To fit, narrow the window to 40 departure dates: 400 credits a day.",
+        "To fit, drop premium economy: 250 credits a day.",
+        "To fit, search every other day: 250 credits a day.",
     )
     assert engine.running_brief_ids() == []
 
 
 def test_approval_is_refused_when_another_running_cash_brief_leaves_too_little():
     wide = [dict(v) for v in CASH_VALUES]
-    wide[3] = {"field": "arrive_by", "value": "2027-05-16", "quote": "there by May 16"}
+    wide[3] = {"field": "arrive_by", "value": "2027-06-10", "quote": "there by June 10"}
     model = FakeModel([reply("cash", *wide), reply("cash", *CASH_VALUES)])
     engine = make_engine(model)
-    first = engine.start_thread(owner_id="planner-1", prompt=CASH_PROMPT.replace("May 6", "May 16"))
-    engine.approve_thread(first, 1)  # 130 credits a day
+    first = engine.start_thread(owner_id="planner-1", prompt=CASH_PROMPT.replace("May 6", "June 10"))
+    engine.approve_thread(first, 1)  # 380 credits a day
 
     second = engine.start_thread(owner_id="planner-1", prompt=CASH_PROMPT)
     engine.approve_thread(second, 1)
@@ -300,7 +300,7 @@ def test_approval_is_refused_when_another_running_cash_brief_leaves_too_little()
     refused = engine.thread(second).messages[-1]
     assert refused.kind == MessageKind.NOT_APPROVED
     assert refused.reasons[0].endswith(
-        "and the other running Cash Briefs use 130, leaving 20."
+        "and the other running Cash Briefs use 380, leaving 20."
     )
     assert engine.running_brief_ids() == [first]
 
@@ -315,7 +315,7 @@ def test_every_other_day_is_read_from_the_planner_and_shown_on_the_card():
 
     card = engine.thread(thread_id).messages[-1]
     assert rows(card.card)["Searches"] == (
-        "each departure date every other day: 4 searches, 20 of the 150 "
+        "each departure date every other day: 4 searches, 20 of the 400 "
         "credits a day Cash Briefs share"
     )
 

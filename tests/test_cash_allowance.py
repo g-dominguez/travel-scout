@@ -1,4 +1,4 @@
-"""Approving a Cash Brief: its searches a day must fit the 150-credit daily
+"""Approving a Cash Brief: its searches a day must fit the 400-credit daily
 allowance alongside the other running Cash Briefs. Worked by hand: each
 search is one departure date x one cabin x one origin/destination pair, at 5
 credits."""
@@ -37,39 +37,39 @@ def test_a_brief_that_fits_is_not_refused():
 
 
 def test_a_brief_over_the_allowance_alone_is_refused_with_suggestions():
-    wide = replace(cash_brief(), arrive_by=date(2027, 5, 23))  # 20 dates, 200 credits
+    wide = replace(cash_brief(), arrive_by=date(2027, 6, 22))  # 50 dates, 500 credits
 
     assert allowance_refusal(wide, others=[], today=TODAY) == [
-        "This Brief needs 200 credits a day (40 searches: 20 departure dates "
-        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 150 credits "
+        "This Brief needs 500 credits a day (100 searches: 50 departure dates "
+        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 400 credits "
         "a day.",
-        "To fit, narrow the window to 15 departure dates: 150 credits a day.",
-        "To fit, drop premium economy: 100 credits a day.",
-        "To fit, search every other day: 100 credits a day.",
+        "To fit, narrow the window to 40 departure dates: 400 credits a day.",
+        "To fit, drop premium economy: 250 credits a day.",
+        "To fit, search every other day: 250 credits a day.",
     ]
 
 
 def test_a_suggestion_that_still_wouldnt_fit_says_so():
-    wide = replace(cash_brief(), arrive_by=date(2027, 6, 2))  # 30 dates, 300 credits
+    wide = replace(cash_brief(), arrive_by=date(2027, 7, 22))  # 80 dates, 800 credits
 
     assert allowance_refusal(wide, others=[], today=TODAY)[2:] == [
-        "To fit, drop premium economy: 150 credits a day.",
-        "To fit, search every other day: 150 credits a day.",
+        "To fit, drop premium economy: 400 credits a day.",
+        "To fit, search every other day: 400 credits a day.",
     ]
-    wider = replace(cash_brief(), arrive_by=date(2027, 6, 12))  # 40 dates, 400
+    wider = replace(cash_brief(), arrive_by=date(2027, 8, 11))  # 100 dates, 1000
     assert allowance_refusal(wider, others=[], today=TODAY)[2:] == [
-        "Dropping premium economy alone isn't enough: 200 credits a day.",
-        "Searching every other day alone isn't enough: 200 credits a day.",
+        "Dropping premium economy alone isn't enough: 500 credits a day.",
+        "Searching every other day alone isn't enough: 500 credits a day.",
     ]
 
 
 def test_a_brief_over_only_because_of_another_running_cash_brief_is_refused():
-    other = replace(cash_brief(), arrive_by=date(2027, 5, 16))  # 13 dates, 130 credits
+    other = replace(cash_brief(), arrive_by=date(2027, 6, 10))  # 38 dates, 380 credits
 
     assert allowance_refusal(cash_brief(), others=[other], today=TODAY) == [
         "This Brief needs 30 credits a day (6 searches: 3 departure dates "
-        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 150 credits "
-        "a day and the other running Cash Briefs use 130, leaving 20.",
+        "x 2 cabins x 1 route, 5 credits each). Cash Briefs share 400 credits "
+        "a day and the other running Cash Briefs use 380, leaving 20.",
         "To fit, narrow the window to 2 departure dates: 20 credits a day.",
         "To fit, drop premium economy: 15 credits a day.",
         "To fit, search every other day: 20 credits a day.",
@@ -81,14 +81,14 @@ def test_with_one_cabin_and_every_other_day_already_only_narrowing_is_suggested(
         cash_brief(),
         acceptable_cabins=(Cabin.BUSINESS,),
         every_other_day=True,
-        arrive_by=date(2027, 7, 12),  # 70 dates, 35 a day, 175 credits
+        arrive_by=date(2027, 10, 20),  # 170 dates, 85 a day, 425 credits
     )
 
     assert allowance_refusal(brief, others=[], today=TODAY) == [
-        "This Brief needs 175 credits a day (35 searches: 70 departure dates "
+        "This Brief needs 425 credits a day (85 searches: 170 departure dates "
         "searched every other day x 1 cabin x 1 route, 5 credits each). Cash "
-        "Briefs share 150 credits a day.",
-        "To fit, narrow the window to 60 departure dates: 150 credits a day.",
+        "Briefs share 400 credits a day.",
+        "To fit, narrow the window to 160 departure dates: 400 credits a day.",
     ]
 
 
