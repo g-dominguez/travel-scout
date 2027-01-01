@@ -26,3 +26,4 @@ Logic with rules you can state up front (Brief limits, building Proposals, dropp
 - The repo is public. seats.aero's terms don't allow publishing their availability data, so test fixtures use made-up data.
 - Tests must not hit the network or send email.
 - Don't commit or push unless asked.
+- Work on a branch in this folder. Don't create git worktrees (no `git worktree add`, no `../travel-scout-*` folders). If you need a throwaway checkout, put it in the session scratchpad and remove it when done.
